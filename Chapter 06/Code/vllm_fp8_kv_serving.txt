@@ -1,0 +1,150 @@
+# vllm_fp8_kv_serving.py
+"""
+Serve a model with FP8 KV cache quantization using vLLM.
+Demonstrates both offline batch inference and online server usage.
+"""
+
+from vllm import LLM, SamplingParams
+import time
+
+
+def run_fp8_kv_inference(
+    model_path: str = "Llama-3.1-8B-Instruct-FP8-KV",
+    kv_cache_dtype: str = "fp8",
+):
+    """
+    Run offline batch inference with FP8 KV cache.
+    
+    The kv_cache_dtype parameter controls quantization:
+    - "auto"   : match model weights dtype (default)  
+    - "fp8"    : FP8 E4M3 (recommended for Hopper GPUs)
+    - "fp8_e4m3": explicit E4M3 format
+    - "fp8_e5m2": E5M2 format (higher range, lower precision)
+    """
+    print(f"Loading model: {model_path}")
+    print(f"KV Cache dtype: {kv_cache_dtype}")
+    
+    llm = LLM(
+        model=model_path,
+        kv_cache_dtype=kv_cache_dtype,
+        # Additional performance flags:
+        max_model_len=32768,          # context window
+        gpu_memory_utilization=0.90,  # reserve 10% for overhead
+        tensor_parallel_size=1,       # increase for multi-GPU
+        enforce_eager=False,          # use CUDA graphs for speed
+    )
+    
+    sampling_params = SamplingParams(
+        temperature=0.7,
+        top_p=0.9,
+        max_tokens=512,
+    )
+    
+    prompts = [
+        "Explain the transformer attention mechanism in detail.",
+        "What are the main challenges in deploying large language models at scale?",
+        "Write a Python function to implement binary search.",
+        "Describe the key differences between FP16 and BF16 number formats.",
+    ]
+    
+    print(f"\nRunning inference on {len(prompts)} prompts...")
+    start = time.perf_counter()
+    
+    outputs = llm.generate(prompts, sampling_params)
+    
+    elapsed = time.perf_counter() - start
+    total_tokens = sum(len(o.outputs[^0].token_ids) for o in outputs)
+    
+    print(f"Total tokens generated: {total_tokens}")
+    print(f"Time elapsed: {elapsed:.2f}s")
+    print(f"Throughput: {total_tokens / elapsed:.1f} tokens/sec")
+    
+    for i, output in enumerate(outputs):
+        prompt   = output.prompt
+        response = output.outputs[^0].text
+        print(f"\n--- Prompt {i+1} ---")
+        print(f"Input:  {prompt[:80]}...")
+        print(f"Output: {response[:200]}...")
+    
+    return outputs
+
+
+def benchmark_kv_dtypes(model_path: str):
+    """
+    Compare throughput and memory usage across KV cache dtypes.
+    Runs the same workload under fp16 (auto), fp8, and measures difference.
+    """
+    import gc
+    import torch
+    
+    results = {}
+    test_prompts = [
+        "The history of artificial intelligence spans " + "several decades. " * 50
+    ] * 16  # 16 concurrent requests
+    
+    for dtype in ["auto", "fp8"]:
+        print(f"\n{'='*50}")
+        print(f"Benchmarking KV dtype: {dtype}")
+        print(f"{'='*50}")
+        
+        llm = LLM(
+            model=model_path,
+            kv_cache_dtype=dtype,
+            max_model_len=4096,
+            gpu_memory_utilization=0.85,
+        )
+        
+        # Warmup
+        _ = llm.generate(test_prompts[:2], SamplingParams(max_tokens=64))
+        
+        # Actual benchmark
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+        outputs = llm.generate(
+            test_prompts,
+            SamplingParams(temperature=0.0, max_tokens=256),
+        )
+        torch.cuda.synchronize()
+        elapsed = time.perf_counter() - start
+        
+        tokens_out = sum(len(o.outputs[^0].token_ids) for o in outputs)
+        
+        results[dtype] = {
+            "time_sec": elapsed,
+            "tokens_generated": tokens_out,
+            "throughput_tps": tokens_out / elapsed,
+            "gpu_memory_gb": torch.cuda.max_memory_allocated() / 1e9,
+        }
+        
+        del llm
+        gc.collect()
+        torch.cuda.empty_cache()
+    
+    # Print comparison
+    print("\n\n=== KV Cache Dtype Comparison ===")
+    print(f"{'Metric':30} {'FP16 (auto)':>15} {'FP8':>15} {'Improvement':>15}")
+    print("-" * 80)
+    
+    auto = results["auto"]
+    fp8  = results["fp8"]
+    
+    metrics = [
+        ("Throughput (tokens/sec)", "throughput_tps", True),
+        ("Total time (sec)",        "time_sec",       False),
+        ("GPU Memory (GB)",         "gpu_memory_gb",  False),
+    ]
+    
+    for label, key, higher_is_better in metrics:
+        a_val = auto[key]
+        f_val = fp8[key]
+        ratio = f_val / a_val if a_val > 0 else float('inf')
+        improvement = f"{ratio:.2f}x {'better' if (ratio > 1) == higher_is_better else 'worse'}"
+        print(f"{label:30} {a_val:>15.2f} {f_val:>15.2f} {improvement:>15}")
+
+
+if __name__ == "__main__":
+    # For demo purposes; replace with your actual model path
+    run_fp8_kv_inference(
+        model_path="meta-llama/Llama-2-7b-chat-hf",
+        kv_cache_dtype="fp8",
+    )

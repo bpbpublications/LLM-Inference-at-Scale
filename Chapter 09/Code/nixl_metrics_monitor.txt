@@ -1,0 +1,47 @@
+INSTANCES = {
+    "Prefill-0": "http://127.0.0.1:8100",
+    "Decode-1": "http://127.0.0.1:8200",
+    "Decode-2": "http://127.0.0.1:8300"
+}
+def fetch_metrics(name, url):
+    try:
+        r = requests.get(f"{url}/metrics", timeout=2)
+        r.raise_for_status()
+        metrics = {}
+        for line in r.text.splitlines():
+            if "vllm:nixl_" in line and not line.startswith("#"):
+                parts = line.rsplit(" ", 1)
+                metrics[parts[0].split('{')[0]] = float(parts[1])
+        print(metrics)
+        return metrics
+    except:
+        return None
+def monitor_cluster():
+    print(f"\n[{time.strftime('%H:%M:%S')}] Monitoring 1P-2D Cluster...")
+   
+    results = []
+    for name, url in INSTANCES.items():
+        m = fetch_metrics(name, url)
+        if m:
+            results.append({
+                "Node": name,
+                "KV Transfer Duration": m.get("vllm:nixl_transfer_duration_seconds", 0),
+                "Failures": m.get("vllm:nixl_num_failed_transfers", 0),
+                "Expirations": m.get("vllm:nixl_num_kv_expired_reqs", 0),
+                "Throughput (MB/s)": round(m.get("vllm:nixl_transfer_throughput_bytes", 0) / 1024**2, 2)
+            })
+        else:
+            results.append({"Node": name, "Status": "OFFLINE"})
+    # Print summary
+    df = pd.DataFrame(results)
+    print(df.to_string(index=False))
+    # Alert Logic for Multi-Decoder
+    d1_exp = results[1].get("Expirations", 0) if len(results) > 1 else 0
+    d2_exp = results[2].get("Expirations", 0) if len(results) > 2 else 0
+   
+    if abs(d1_exp - d2_exp) > 50:
+        print(">> ALERT: Load imbalance detected between Decoders!")
+if __name__ == "__main__":
+    while True:
+        monitor_cluster()
+        time.sleep(5)

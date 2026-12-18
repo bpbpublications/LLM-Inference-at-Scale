@@ -1,0 +1,66 @@
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://localhost:30000/v1",
+    api_key=""
+)
+
+tools = [
+    {"type": "code_interpreter"},
+    {"type": "web_search_preview"},
+]
+
+response = client.responses.create(
+    model="openai/gpt-oss-120b",
+    instructions="You are a helpful assistant.",
+   # reasoning_effort="high" ,# Supports high, medium, or low
+    input="In one sentence, explain the transformer architecture.",
+)
+print("====== reasoning: high ======")
+print(response.output_text)
+
+
+import sglang as sgl
+
+# ── Sample finance document ──────────────────────────────────────────────────
+finance_document = """
+Acme Corp reported a record net revenue of $4.2 billion in Q3 2024, 
+representing a 12% year-over-year increase. Operating expenses rose 
+marginally to $1.8 billion, while EBITDA climbed to $980 million. 
+The board of directors approved a quarterly dividend of $0.85 per share, 
+payable to shareholders of record as of November 15, 2024. The company 
+also announced a $500 million share buyback program to be executed over 
+the next 18 months.
+"""
+
+# ── SGLang function definition ───────────────────────────────────────────────
+@sgl.function
+def classify_and_explain(s, document):
+    s += sgl.system("You are a document classifier.")
+    s += sgl.user(f"Classify this document: {document}")
+    s += sgl.assistant(sgl.gen("category", max_tokens=10,
+                                choices=["finance", "legal", "medical"]))
+    s += sgl.user("Now explain your classification in one sentence.")
+    s += sgl.assistant(sgl.gen("explanation", max_tokens=64))
+
+# ── Run the function ─────────────────────────────────────────────────────────
+
+    # Connect to a running SGLang server
+sgl.set_default_backend(sgl.RuntimeEndpoint("http://localhost:30000"))
+
+state = classify_and_explain.run(document=finance_document)
+
+print("Category   :", state["category"])
+print("Explanation:", state["explanation"])
+print("\n── Full conversation ──")
+print(state.text())
+
+
+
+'''
+[2026-03-16 08:22:35] INFO:     127.0.0.1:50492 - "POST /generate HTTP/1.1" 200 OK
+[2026-03-16 08:22:36] Prefill batch, #new-seq: 1, #new-token: 15, #cached-token: 135, full token usage: 0.00, swa token usage: 0.00, #running-req: 0, #queue-req: 0, input throughput (token/s): 10.04, cuda graph: False
+[2026-03-16 08:22:36] Decode batch, #running-req: 1, #full token: 156, full token usage: 0.00, #swa token: 156, swa token usage: 0.00, cuda graph: True, gen throughput (token/s): 0.15, #queue-req: 0
+[2026-03-16 08:22:36] Decode batch, #running-req: 1, #full token: 196, full token usage: 0.00, #swa token: 196, swa token usage: 0.00, cuda graph: True, gen throughput (token/s): 126.56, #queue-req: 0
+[2026-03-16 08:22:37] INFO:     127.0.0.1:50498 - "POST /generate HTTP/1.1" 200 OK
+'''

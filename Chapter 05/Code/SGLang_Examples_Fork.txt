@@ -1,0 +1,65 @@
+from sglang import assistant_begin, assistant_end
+from sglang import assistant, function, gen, system, user
+from sglang import image
+from sglang import RuntimeEndpoint
+from sglang.lang.api import set_default_backend
+from sglang.srt.utils import load_image
+from sglang.test.doc_patch import launch_server_cmd
+from sglang.utils import print_highlight, terminate_process, wait_for_server
+
+server_process, port = launch_server_cmd(
+    "python -m sglang.launch_server --model-path Qwen/Qwen2.5-7B-Instruct --host 0.0.0.0 --log-level warning"
+)
+
+wait_for_server(f"http://localhost:{port}", process=server_process)
+print(f"Server started on http://localhost:{port}")
+
+set_default_backend(RuntimeEndpoint(f"http://localhost:{port}"))
+
+import sglang as sgl
+
+# ── SGLang function definition ───────────────────────────────────────────────
+@sgl.function
+def evaluate_three_answers(s, question):
+    s += sgl.user(question)
+    forks = s.fork(3)  # Three children share parent KV cache
+
+    for f in forks:
+        f += sgl.assistant(sgl.gen("answer", max_tokens=64,
+                                    temperature=0.8))
+        meta = f.get_meta_info("answer")
+        print(meta)  # Shows prompt_tokens, cached_tokens
+
+
+    # Collect all three answers
+    answers = [f["answer"] for f in forks]
+    s += sgl.user(f"Given these answers: {answers}, which is best?")
+    s += sgl.assistant(sgl.gen("verdict", max_tokens=32))
+
+
+# ── Sample questions ─────────────────────────────────────────────────────────
+questions = [
+    "What is the best strategy to learn a new programming language efficiently?",
+    "How would you explain recursion to a 10-year-old?",
+    "What are the trade-offs between REST and GraphQL APIs?",
+]
+
+
+# ── Run & display results ────────────────────────────────────────────────────
+def run_and_display(question: str):
+    state = evaluate_three_answers.run(question=question)
+
+    print(f"Question : {question}\n")
+
+    # Re-run forks locally to display answers (state holds merged context)
+    # Access fork answers via the parent state's collected answers
+    verdict = state["verdict"]
+
+    print(f"Verdict  : {verdict}")
+    print("\n── Full conversation ──")
+    print(state.text())
+    print("=" * 70)
+
+for q in questions:
+        run_and_display(q)
+

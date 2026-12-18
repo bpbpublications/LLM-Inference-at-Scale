@@ -1,0 +1,180 @@
+#!/usr/bin/env python
+# coding: utf-8
+
+# In[ ]:
+
+
+# This Python 3 environment comes with many helpful analytics libraries installed
+# It is defined by the kaggle/python Docker image: https://github.com/kaggle/docker-python
+# For example, here's several helpful packages to load
+
+import numpy as np # linear algebra
+import pandas as pd # data processing, CSV file I/O (e.g. pd.read_csv)
+
+# Input data files are available in the read-only "../input/" directory
+# For example, running this (by clicking run or pressing Shift+Enter) will list all files under the input directory
+
+import os
+for dirname, _, filenames in os.walk('/kaggle/input'):
+    for filename in filenames:
+        print(os.path.join(dirname, filename))
+
+# You can write up to 20GB to the current directory (/kaggle/working/) that gets preserved as output when you create a version using "Save & Run All" 
+# You can also write temporary files to /kaggle/temp/, but they won't be saved outside of the current session
+
+
+# In[2]:
+
+
+import plotly.graph_objects as go
+import json
+
+gpus = ["GPU 0", "GPU 1", "GPU 2", "GPU 3"]
+active_colors = ["#1A5276", "#1E8449", "#7D3C98", "#B7770D"]  # dark blue, green, purple, amber
+bubble_color = "#BDC3C7"
+text_active = "#FFFFFF"
+text_bubble = "#555555"
+
+fig = go.Figure()
+
+n = 4
+for i, gpu in enumerate(gpus):
+    for j in range(n):
+        is_active = (j == i)
+        fig.add_trace(go.Bar(
+            x=[1],
+            y=[gpu],
+            base=[j],
+            orientation='h',
+            marker=dict(
+                color=active_colors[i] if is_active else bubble_color,
+                line=dict(color="#ffffff", width=2)
+            ),
+            text=f"<b>{'F' + str(i+1) + ' (Active)' if is_active else 'Bubble'}</b>",
+            textposition="inside",
+            insidetextanchor="middle",
+            textfont=dict(color=text_active if is_active else text_bubble, size=13),
+            showlegend=False,
+            hoverinfo='skip'
+        ))
+
+# Legend
+for i, gpu in enumerate(gpus):
+    fig.add_trace(go.Bar(x=[None], y=[None], marker=dict(color=active_colors[i]), name=f"{gpu} — Forward {i+1}", showlegend=True))
+fig.add_trace(go.Bar(x=[None], y=[None], marker=dict(color=bubble_color, line=dict(color="#aaaaaa", width=1)), name="Idle (Pipeline Bubble)", showlegend=True))
+
+fig.update_layout(
+    title={
+        "text": "Vanilla Pipeline Parallelism<br><span style='font-size:16px;font-weight:normal;color:#333333;'>1 micro-batch flows sequentially — pipeline bubbles show idle GPU time</span>",
+        "x": 0.5, "xanchor": "center", "y": 0.97
+    },
+    barmode='stack',
+    xaxis=dict(title_text="Time Step", tickvals=[0,1,2,3,4], ticktext=["t=0","t=1","t=2","t=3","t=4"],
+               showgrid=True, gridcolor="#DDDDDD"),
+    yaxis=dict(title_text="Device", autorange="reversed", showgrid=False),
+    legend=dict(orientation='h', yanchor='bottom', y=1.10, xanchor='center', x=0.5),
+    plot_bgcolor="white",
+    paper_bgcolor="white",
+    font=dict(color="#111111", size=14),
+    margin=dict(t=120, b=60, l=80, r=40)
+)
+
+fig.show()
+
+
+# In[3]:
+
+
+import plotly.graph_objects as go
+import json
+
+gpus = ["GPU 0\n(Layers 1–N/4)", "GPU 1\n(Layers N/4–N/2)", "GPU 2\n(Layers N/2–3N/4)", "GPU 3\n(Layers 3N/4–N)"]
+gpu_labels = ["GPU 0", "GPU 1", "GPU 2", "GPU 3"]
+
+# vLLM fills the pipeline with multiple concurrent requests (micro-batches)
+# At each time step, each GPU processes a different request
+# Req A: enters at t=1, B at t=2, C at t=3, D at t=4
+
+active_colors = ["#1A5276", "#1E8449", "#7D3C98", "#B7770D"]
+req_colors = {
+    "Req A": "#1A5276",
+    "Req B": "#1E8449",
+    "Req C": "#7D3C98",
+    "Req D": "#B7770D",
+    "Bubble": "#D5D8DC"
+}
+
+# Timeline: 7 time steps, 4 GPUs
+# GPU 0 processes: Req A(t1), Req B(t2), Req C(t3), Req D(t4), idle(t5,t6,t7)
+# GPU 1 processes: idle(t1), Req A(t2), Req B(t3), Req C(t4), Req D(t5), idle(t6,t7)
+# GPU 2 processes: idle(t1,t2), Req A(t3), Req B(t4), Req C(t5), Req D(t6), idle(t7)
+# GPU 3 processes: idle(t1,t2,t3), Req A(t4), Req B(t5), Req C(t6), Req D(t7)
+
+schedule = {
+    "GPU 0": ["Bubble", "Req A", "Req B", "Req C", "Req D", "Bubble", "Bubble"],
+    "GPU 1": ["Bubble", "Bubble", "Req A", "Req B", "Req C", "Req D", "Bubble"],
+    "GPU 2": ["Bubble", "Bubble", "Bubble", "Req A", "Req B", "Req C", "Req D"],
+    "GPU 3": ["Bubble", "Bubble", "Bubble", "Bubble", "Req A", "Req B", "Req C"],
+}
+
+fig = go.Figure()
+
+for gi, gpu in enumerate(gpu_labels):
+    for t, req in enumerate(schedule[gpu]):
+        color = req_colors[req]
+        text_col = "#FFFFFF" if req != "Bubble" else "#777777"
+        fig.add_trace(go.Bar(
+            x=[1], y=[gpu_labels[gi]],
+            base=[t],
+            orientation='h',
+            marker=dict(color=color, line=dict(color="#ffffff", width=2)),
+            text=f"<b>{req}</b>",
+            textposition="inside",
+            insidetextanchor="middle",
+            textfont=dict(color=text_col, size=12),
+            showlegend=False,
+            hoverinfo='skip'
+        ))
+
+# Legend
+for req, col in req_colors.items():
+    fig.add_trace(go.Bar(
+        x=[None], y=[None],
+        marker=dict(color=col, line=dict(color="#aaaaaa" if req=="Bubble" else col, width=1)),
+        name=req if req != "Bubble" else "Bubble (Idle)",
+        showlegend=True
+    ))
+
+fig.update_layout(
+    title={
+        "text": "vLLM Pipeline Parallelism — Concurrent Multi-Request Scheduling<br>"
+                "<span style='font-size:15px;font-weight:normal;color:#333;'>"
+                "vLLM fills the pipeline with multiple requests, eliminating idle bubbles</span>",
+        "x": 0.5, "xanchor": "center", "y": 0.97
+    },
+    barmode='stack',
+    xaxis=dict(
+        title_text="Time Step",
+        tickvals=list(range(8)),
+        ticktext=[f"t={i}" for i in range(8)],
+        showgrid=True, gridcolor="#DDDDDD"
+    ),
+    yaxis=dict(title_text="Device (Stage)", autorange="reversed", showgrid=False),
+    legend=dict(orientation='h', yanchor='bottom', y=1.12, xanchor='center', x=0.5),
+    plot_bgcolor="white",
+    paper_bgcolor="white",
+    font=dict(color="#111111", size=13),
+    margin=dict(t=140, b=60, l=120, r=40),
+    annotations=[
+        dict(
+            x=1.5, y=-0.18, xref="paper", yref="paper",
+            text="★ Vanilla PP: only 1 GPU active at a time (25% utilization)  |  "
+                 "★ vLLM PP: all GPUs active once pipeline is filled (~100% utilization)",
+            showarrow=False, font=dict(size=11, color="#444444"),
+            align="center"
+        )
+    ]
+)
+
+fig.show()
+

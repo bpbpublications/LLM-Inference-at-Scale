@@ -1,0 +1,189 @@
+#kv_cache_memory_calculator.py
+"""
+Utility to compute KV cache memory requirements for any transformer model.
+Supports FP32, FP16, BF16, FP8, INT8, INT4 precision formats.
+"""
+
+import math
+from dataclasses import dataclass
+from typing import Dict, Optional
+import torch
+
+@dataclass
+class ModelConfig:
+    """Configuration for a transformer model."""
+    name: str
+    num_layers: int
+    num_kv_heads: int
+    head_dim: int
+    vocab_size: int = 32000
+    
+@dataclass
+class KVMemoryResult:
+    """Results of KV cache memory estimation."""
+    model_name: str
+    seq_len: int
+    batch_size: int
+    precision: str
+    bytes_per_element: float
+    total_bytes: float
+    total_gb: float
+    
+    def __repr__(self):
+        return (
+            f"Model: {self.model_name} | "
+            f"Seq: {self.seq_len} | "
+            f"Batch: {self.batch_size} | "
+            f"Precision: {self.precision} | "
+            f"KV Cache: {self.total_gb:.2f} GB"
+        )
+
+
+# Common model configurations
+MODELS = {
+    "llama3-8b": ModelConfig(
+        name="Llama-3.1-8B",
+        num_layers=32,
+        num_kv_heads=8,
+        head_dim=128,
+    ),
+    "llama3-70b": ModelConfig(
+        name="Llama-3.1-70B",
+        num_layers=80,
+        num_kv_heads=8,
+        head_dim=128,
+    ),
+    "mistral-7b": ModelConfig(
+        name="Mistral-7B",
+        num_layers=32,
+        num_kv_heads=8,
+        head_dim=128,
+    ),
+    "llama2-13b": ModelConfig(
+        name="Llama-2-13B",
+        num_layers=40,
+        num_kv_heads=40,   # MHA: kv_heads == q_heads
+        head_dim=128,
+    ),
+}
+
+PRECISION_BYTES = {
+    "fp32":  4.0,
+    "fp16":  2.0,
+    "bf16":  2.0,
+    "fp8":   1.0,
+    "int8":  1.0,
+    "int4":  0.5,
+    "int2":  0.25,
+}
+
+
+def compute_kv_memory(
+    model: ModelConfig,
+    seq_len: int,
+    batch_size: int = 1,
+    precision: str = "fp16",
+) -> KVMemoryResult:
+    """
+    Compute KV cache memory in bytes and GB.
+    
+    Formula: 2 * L * H_kv * d * T * B * bytes_per_element
+    The factor 2 accounts for both Key and Value tensors.
+    """
+    bpe = PRECISION_BYTES[precision]
+    total_bytes = (
+        2 * model.num_layers * model.num_kv_heads *
+        model.head_dim * seq_len * batch_size * bpe
+    )
+    return KVMemoryResult(
+        model_name=model.name,
+        seq_len=seq_len,
+        batch_size=batch_size,
+        precision=precision,
+        bytes_per_element=bpe,
+        total_bytes=total_bytes,
+        total_gb=total_bytes / (1024 ** 3),
+    )
+
+
+def print_comparison_table(
+    model_key: str,
+    seq_lengths: list,
+    batch_size: int = 1,
+):
+    """Print a precision-vs-seq_len memory table for a given model."""
+    model = MODELS[model_key]
+    precisions = ["fp16", "fp8", "int8", "int4"]
+    
+    print(f"\n{'='*80}")
+    print(f"KV Cache Memory (GB) — {model.name} | Batch Size = {batch_size}")
+    print(f"{'='*80}")
+    
+    # Header
+    header = f"{'Seq Length':>15}" + "".join(f"{p:>12}" for p in precisions)
+    print(header)
+    print("-" * 80)
+    
+    for T in seq_lengths:
+        row = f"{T:>15,}"
+        for p in precisions:
+            result = compute_kv_memory(model, T, batch_size, p)
+            row += f"{result.total_gb:>11.2f}G"
+        print(row)
+    print()
+
+
+def max_batch_size(
+    model: ModelConfig,
+    seq_len: int,
+    available_gpu_gb: float,
+    precision: str = "fp16",
+    weight_gb: Optional[float] = None,
+) -> int:
+    """
+    Compute the maximum batch size given GPU memory constraints.
+    
+    Args:
+        model: ModelConfig instance.
+        seq_len: Sequence length in tokens.
+        available_gpu_gb: Total GPU VRAM in GB.
+        precision: KV cache precision format.
+        weight_gb: Model weight memory in GB (estimated if None).
+    """
+    # Rough weight estimation: param_count * bytes_per_param
+    # This is a placeholder; in practice load from model config
+    if weight_gb is None:
+        weight_gb = 0  # caller supplies GPU memory AFTER weights
+    
+    remaining_gb = available_gpu_gb - weight_gb
+    if remaining_gb <= 0:
+        return 0
+    
+    bpe = PRECISION_BYTES[precision]
+    # bytes per batch element
+    bytes_per_seq = (
+        2 * model.num_layers * model.num_kv_heads *
+        model.head_dim * seq_len * bpe
+    )
+    gb_per_seq = bytes_per_seq / (1024 ** 3)
+    
+    max_bs = int(remaining_gb / gb_per_seq)
+    return max(max_bs, 0)
+
+
+# ── Demo ──────────────────────────────────────────────────────────────────────
+if __name__ == "__main__":
+    SEQ_LENGTHS = [2_048, 8_192, 32_768, 65_536, 131_072]
+    
+    for mkey in ["llama3-8b", "llama3-70b"]:
+        print_comparison_table(mkey, SEQ_LENGTHS, batch_size=1)
+        print_comparison_table(mkey, SEQ_LENGTHS, batch_size=8)
+    
+    # Max batch size analysis on an 80GB A100
+    print("\n=== Max Batch Size on 80GB A100 (weights pre-loaded) ===")
+    model = MODELS["llama3-8b"]
+    for T in [4096, 32768, 131072]:
+        for p in ["fp16", "fp8", "int4"]:
+            bs = max_batch_size(model, T, available_gpu_gb=40.0, precision=p)
+            print(f"  Seq={T:>7,} | {p:>5} | Max Batch = {bs}")
+

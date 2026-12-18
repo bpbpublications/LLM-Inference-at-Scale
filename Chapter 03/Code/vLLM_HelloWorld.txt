@@ -1,0 +1,13 @@
+from vllm import LLM, SamplingParams
+# Step 1: Instantiate the engine.
+# This single call triggers model loading, KV pool allocation,
+# torch.compile graph compilation, and CUDA graph capture.
+llm = LLM(model="facebook/opt-125m")
+# Step 2: Define sampling parameters.
+sampling_params = SamplingParams(temperature=0.8, top_p=0.95)
+# Step 3: Submit prompts and generate.
+prompts = ["Hello, my name is"]
+outputs = llm.generate(prompts, sampling_params)
+for output in outputs:
+    print(output.outputs[0].text)
+# Output: ' Joel, my dad is Anton Harriman and my wife is Lydia. '

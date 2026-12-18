@@ -1,0 +1,55 @@
+# tests/locustfile.py
+import random
+from locust import HttpUser, task, between
+
+TENANTS = [
+    ("tenant-alpha", "key-alpha-secret"),
+    ("tenant-beta", "key-beta-secret"),
+]
+
+SAMPLE_PROMPTS = [
+    "Summarize the key concepts of transformer architecture.",
+    "Explain the difference between supervised and unsupervised learning.",
+    "What are the main challenges in deploying LLMs at scale?",
+    "Write a Python function to compute the Fibonacci sequence.",
+    "Describe the CAP theorem and its implications for distributed systems.",
+]
+
+class GatewayUser(HttpUser):
+    wait_time = between(0.1, 1.0)
+
+    def on_start(self):
+        self.tenant_id, self.api_key = random.choice(TENANTS)
+
+    @task(8)
+    def normal_request(self):
+        prompt = random.choice(SAMPLE_PROMPTS)
+        self.client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "llama-3-70b",
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": 256,
+            },
+            headers={
+                "X-Tenant-Id": self.tenant_id,
+                "X-Api-Key": self.api_key,
+            },
+        )
+
+    @task(2)
+    def large_request(self):
+        # Simulate a noisy neighbor with a large context
+        long_context = " ".join(SAMPLE_PROMPTS * 20)
+        self.client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "llama-3-70b",
+                "messages": [{"role": "user", "content": long_context}],
+                "max_tokens": 1024,
+            },
+            headers={
+                "X-Tenant-Id": self.tenant_id,
+                "X-Api-Key": self.api_key,
+            },
+        )

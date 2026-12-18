@@ -1,0 +1,126 @@
+"""
+Demonstrates FP8 E4M3 vs E5M2 quantization properties
+and their effects on typical KV cache value ranges.
+"""
+
+import torch
+import numpy as np
+import matplotlib.pyplot as plt
+
+
+def fp8_e4m3_quantize(x: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
+    """
+    Simulate FP8 E4M3 quantization.
+    torch.float8_e4m3fn is available on PyTorch >= 2.1
+    """
+    x_scaled = x / scale
+    # Clamp to FP8 E4M3 range [-448, 448]
+    x_clamped = torch.clamp(x_scaled, -448.0, 448.0)
+    # Cast to FP8 and back (simulates quantization error)
+    if hasattr(torch, 'float8_e4m3fn'):
+        x_fp8 = x_clamped.to(torch.float8_e4m3fn).to(torch.float32)
+    else:
+        # Fallback: simulate with reduced mantissa bits
+        # FP8 E4M3 has 3 mantissa bits → step ~ 1/8 of leading bit
+        x_fp8 = _simulate_fp8_e4m3(x_clamped)
+    return x_fp8 * scale
+
+
+def _simulate_fp8_e4m3(x: torch.Tensor) -> torch.Tensor:
+    """
+    Software simulation of FP8 E4M3FN quantization.
+    Rounds mantissa to 3 bits by zeroing the low 20 bits of FP32 mantissa.
+    """
+    # FP32 has 23 mantissa bits. E4M3 has 3 → keep top 3 bits
+    # We do this by quantizing to a grid derived from the exponent
+    sign = torch.sign(x)
+    abs_x = torch.abs(x)
+    
+    # For each magnitude, round to nearest representable E4M3 value
+    # E4M3 values: exponent in [0..14], mantissa in {0, 1/8, 2/8, ..., 7/8}
+    result = torch.zeros_like(x)
+    mask = abs_x > 0
+    
+    if mask.any():
+        log2 = torch.floor(torch.log2(abs_x[mask] + 1e-38))
+        log2 = torch.clamp(log2, -9, 7)   # FP8 E4M3 exponent range
+        step = 2.0 ** log2 / 8.0          # mantissa step size
+        rounded = torch.round(abs_x[mask] / step) * step
+        result[mask] = sign[mask] * rounded
+    
+    return result
+
+
+def demonstrate_quantization_error():
+    """Compare quantization error for different KV cache value distributions."""
+    torch.manual_seed(42)
+    
+    # Typical distributions found in attention KV cache
+    distributions = {
+        "Normal (μ=0, σ=1)":   torch.randn(10000),
+        "Normal (μ=0, σ=5)":   torch.randn(10000) * 5,
+        "Laplace (scale=2)":   torch.distributions.Laplace(0, 2).sample((10000,)),
+        "Heavy-tailed":        torch.randn(10000) ** 3 * 0.5,
+    }
+    
+    print(f"\n{'='*70}")
+    print(f"{'Distribution':30} {'Max Abs':>10} {'MSE FP8 E4M3':>14} {'SNR (dB)':>10}")
+    print(f"{'='*70}")
+    
+    for name, x in distributions.items():
+        # Compute optimal scale using max-abs scaling
+        scale = x.abs().max().item() / 448.0
+        scale = max(scale, 1e-8)
+        
+        x_quant = fp8_e4m3_quantize(x, scale=scale)
+        
+        mse = ((x - x_quant) ** 2).mean().item()
+        signal_power = (x ** 2).mean().item()
+        snr_db = 10 * np.log10(signal_power / (mse + 1e-12))
+        
+        print(f"{name:30} {x.abs().max().item():>10.3f} {mse:>14.6f} {snr_db:>10.2f}")
+    
+    print()
+
+
+def kv_cache_quantization_demo():
+    """
+    Simulate quantization of attention keys and values
+    as they would appear in a real transformer layer.
+    """
+    torch.manual_seed(0)
+    
+    batch_size = 4
+    seq_len = 512
+    num_heads = 8
+    head_dim = 64
+    
+    # Simulate key and value projections (post-linear, pre-attention)
+    # Keys tend to have larger magnitude variation than values
+    keys   = torch.randn(batch_size, num_heads, seq_len, head_dim) * 2.0
+    values = torch.randn(batch_size, num_heads, seq_len, head_dim) * 0.5
+    
+    print("=" * 60)
+    print("KV Cache Quantization Error Analysis")
+    print("=" * 60)
+    
+    for name, tensor in [("Keys", keys), ("Values", values)]:
+        scale = tensor.abs().max().item() / 448.0
+        q = fp8_e4m3_quantize(tensor, scale=scale)
+        
+        mse  = ((tensor - q) ** 2).mean().item()
+        psnr = 10 * np.log10(tensor.var().item() / (mse + 1e-12))
+        max_err = (tensor - q).abs().max().item()
+        
+        print(f"\n{name}:")
+        print(f"  Original range : [{tensor.min():.4f}, {tensor.max():.4f}]")
+        print(f"  Quantized range: [{q.min():.4f}, {q.max():.4f}]")
+        print(f"  MSE            : {mse:.8f}")
+        print(f"  PSNR           : {psnr:.2f} dB")
+        print(f"  Max abs error  : {max_err:.6f}")
+        print(f"  Scale factor   : {scale:.6f}")
+
+
+if __name__ == "__main__":
+    demonstrate_quantization_error()
+    kv_cache_quantization_demo()

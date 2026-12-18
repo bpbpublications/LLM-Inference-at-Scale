@@ -1,0 +1,217 @@
+"""
+docx_renumber.py
+────────────────
+Reads a Word (.docx) file, finds all:
+  - Table captions  → "Table X.Y ..."  or  "Table X ..."
+  - Figure captions → "Figure X.Y ..." or  "Figure X ..."
+Re-numbers them sequentially in document order, updates every
+cross-reference in the body text, and saves to a new file.
+
+Usage:
+    python docx_renumber.py input.docx [output.docx]
+"""
+
+import re
+import sys
+import copy
+from docx import Document
+from docx.oxml.ns import qn
+
+
+# ── Regex patterns ────────────────────────────────────────────────────────────
+# Matches: "Table 3", "Table 3.1", "Table 3.1.2"
+TABLE_CAPTION  = re.compile(r'^(Table)\s+(\d+(?:\.\d+)*)([\s\.:–—].*)?$', re.IGNORECASE)
+FIGURE_CAPTION = re.compile(r'^(Figure|Fig\.?)\s+(\d+(?:\.\d+)*)([\s\.:–—].*)?$', re.IGNORECASE)
+
+# Cross-reference patterns in body text (e.g. "see Table 3.1" or "(Figure 5)")
+XREF_TABLE  = re.compile(r'\b(Table)\s+(\d+(?:\.\d+)*)\b', re.IGNORECASE)
+XREF_FIGURE = re.compile(r'\b(Figure|Fig\.?)\s+(\d+(?:\.\d+)*)\b', re.IGNORECASE)
+
+
+def get_paragraph_style(para):
+    """Return lowercase style name of a paragraph."""
+    return (para.style.name or "").lower()
+
+
+def is_caption(para):
+    """Return ('table'|'figure'|None, original_number, suffix_text)."""
+    style = get_paragraph_style(para)
+    text  = para.text.strip()
+
+    # Match by content pattern regardless of style
+    m = TABLE_CAPTION.match(text)
+    if m:
+        return "table", m.group(2), m.group(3) or ""
+
+    m = FIGURE_CAPTION.match(text)
+    if m:
+        return "figure", m.group(2), m.group(3) or ""
+
+    # Also match by Word's built-in Caption style
+    if "caption" in style:
+        if re.match(r'^table\b', text, re.IGNORECASE):
+            m = TABLE_CAPTION.match(text)
+            if m:
+                return "table", m.group(2), m.group(3) or ""
+        if re.match(r'^fig', text, re.IGNORECASE):
+            m = FIGURE_CAPTION.match(text)
+            if m:
+                return "figure", m.group(2), m.group(3) or ""
+
+    return None, None, None
+
+
+def collect_all_paragraphs(doc):
+    """
+    Yield all paragraphs in document order, including those inside:
+      - Body
+      - Table cells
+      - Headers / Footers (skipped for renumbering but scanned for xrefs)
+    """
+    # Main body paragraphs and table cells
+    from docx.oxml import OxmlElement
+    body = doc.element.body
+    for child in body.iter():
+        tag = child.tag.split('}')[-1] if '}' in child.tag else child.tag
+        if tag == 'p':
+            from docx.text.paragraph import Paragraph
+            yield Paragraph(child, doc)
+
+
+def renumber_runs(para, new_label):
+    """
+    Replace the old number in the first run(s) of a caption paragraph
+    with new_label while preserving all character formatting.
+    """
+    full_text = para.text
+    # Find where the number starts and ends in the full text
+    m = TABLE_CAPTION.match(full_text) or FIGURE_CAPTION.match(full_text)
+    if not m:
+        return
+
+    keyword = m.group(1)        # e.g. "Table"
+    old_num = m.group(2)        # e.g. "3.1"
+    suffix  = m.group(3) or ""  # e.g. ". Performance results"
+
+    new_text = f"{keyword} {new_label}{suffix}"
+
+    # Rebuild runs: put everything into the first run, clear the rest
+    if para.runs:
+        para.runs[0].text = new_text
+        for run in para.runs[1:]:
+            run.text = ""
+    else:
+        para.add_run(new_text)
+
+
+def replace_xrefs_in_paragraph(para, table_map, figure_map):
+    """
+    Replace all cross-reference occurrences of old table/figure numbers
+    with new numbers in a paragraph, preserving run-level formatting.
+    """
+    # Work run by run — reassemble full text, do replacements, redistribute
+    full = "".join(r.text for r in para.runs)
+    if not full:
+        return
+
+    def replace_table(m):
+        old = m.group(2)
+        new = table_map.get(old, old)
+        return f"{m.group(1)} {new}"
+
+    def replace_figure(m):
+        old = m.group(2)
+        new = figure_map.get(old, old)
+        return f"{m.group(1)} {new}"
+
+    updated = XREF_TABLE.sub(replace_table, full)
+    updated = XREF_FIGURE.sub(replace_figure, updated)
+
+    if updated == full:
+        return  # nothing changed
+
+    # Redistribute updated text back into runs proportionally
+    if para.runs:
+        para.runs[0].text = updated
+        for run in para.runs[1:]:
+            run.text = ""
+
+
+def audit_and_renumber(input_path, output_path=None):
+    if output_path is None:
+        stem = input_path.rsplit(".", 1)[0]
+        output_path = f"{stem}_renumbered.docx"
+
+    doc = Document(input_path)
+    paragraphs = list(collect_all_paragraphs(doc))
+
+    # ── Pass 1: Collect captions in document order ────────────────────────────
+    table_counter  = 0
+    figure_counter = 0
+
+    # Maps old_number → new_number  (e.g. "3.1" → "2")
+    table_map  = {}
+    figure_map = {}
+
+    # Store (para_index, caption_type, old_number, new_number)
+    caption_records = []
+
+    for i, para in enumerate(paragraphs):
+        cap_type, old_num, suffix = is_caption(para)
+        if cap_type == "table":
+            table_counter += 1
+            new_num = str(table_counter)
+            table_map[old_num] = new_num
+            caption_records.append((i, "table", old_num, new_num))
+        elif cap_type == "figure":
+            figure_counter += 1
+            new_num = str(figure_counter)
+            figure_map[old_num] = new_num
+            caption_records.append((i, "figure", old_num, new_num))
+
+    # ── Report ────────────────────────────────────────────────────────────────
+    print(f"\n{'='*60}")
+    print(f"  Document : {input_path}")
+    print(f"  Tables   : {table_counter} found")
+    print(f"  Figures  : {figure_counter} found")
+    print(f"{'='*60}")
+
+    changes = []
+    for _, cap_type, old, new in caption_records:
+        status = "✅ OK" if old == new else f"🔄 {old} → {new}"
+        changes.append(f"  {cap_type.capitalize():6s}  {status}")
+    if changes:
+        print("\n".join(changes))
+    else:
+        print("  No captions found.")
+
+    # ── Pass 2: Update caption paragraphs ────────────────────────────────────
+    for i, cap_type, old_num, new_num in caption_records:
+        if old_num != new_num:
+            renumber_runs(paragraphs[i], new_num)
+
+    # ── Pass 3: Update cross-references in all paragraphs ────────────────────
+    xref_count = 0
+    for para in paragraphs:
+        old_text = para.text
+        replace_xrefs_in_paragraph(para, table_map, figure_map)
+        if para.text != old_text:
+            xref_count += 1
+
+    print(f"\n  Cross-references updated in {xref_count} paragraph(s).")
+
+    # ── Save ──────────────────────────────────────────────────────────────────
+    doc.save(output_path)
+    print(f"\n  ✅ Saved → {output_path}\n{'='*60}\n")
+    return output_path
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("Usage: python docx_renumber.py input.docx [output.docx]")
+        sys.exit(1)
+
+    inp = sys.argv[1]
+    out = sys.argv[2] if len(sys.argv) >= 3 else None
+    audit_and_renumber(inp, out)
+
+#audit_and_renumber("Chapter-4-Parallelism-Strategies-Draft2.docx", "Chapter-4-Parallelism-Strategies-Draft3.docx"")

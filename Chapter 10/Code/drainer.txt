@@ -1,0 +1,25 @@
+# gateway/drainer.py
+import asyncio
+from typing import Dict
+
+class BackendDrainer:
+    def __init__(self):
+        self.drain_weights: Dict[str, float] = {}  # backend_id -> weight [0.0, 1.0]
+        self._draining: Dict[str, bool] = {}
+
+    async def start_drain(self, backend_id: str, drain_seconds: float = 30.0):
+        self._draining[backend_id] = True
+        steps = 10
+        interval = drain_seconds / steps
+        for step in range(steps + 1):
+            weight = 1.0 - (step / steps)
+            self.drain_weights[backend_id] = weight
+            await asyncio.sleep(interval)
+        self._draining[backend_id] = False
+        self.drain_weights[backend_id] = 0.0
+
+    def get_weight(self, backend_id: str) -> float:
+        return self.drain_weights.get(backend_id, 1.0)
+
+    def is_draining(self, backend_id: str) -> bool:
+        return self._draining.get(backend_id, False)

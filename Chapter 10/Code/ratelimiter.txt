@@ -1,0 +1,86 @@
+# gateway/rate_-.py
+import asyncio
+import time
+from dataclasses import dataclass, field
+from typing import Dict, Tuple, Optional
+
+@dataclass
+class TenantBudget:
+    tenant_id: str
+    per_minute_limit: int       # Max tokens per 60-second window
+    monthly_limit: int          # Max tokens per calendar month
+    per_minute_used: int = 0
+    monthly_used: int = 0
+    minute_window_start: float = field(default_factory=time.monotonic)
+    month_str: str = ""         # "YYYY-MM" to detect month rollover
+
+class TokenBudgetLimiter:
+    def __init__(self):
+        import datetime
+        self.budgets: Dict[str, TenantBudget] = {
+            "tenant-alpha": TenantBudget(
+                tenant_id="tenant-alpha",
+                per_minute_limit=100_000,
+                monthly_limit=50_000_000,
+            ),
+            "tenant-beta": TenantBudget(
+                tenant_id="tenant-beta",
+                per_minute_limit=30_000,
+                monthly_limit=10_000_000,
+            ),
+        }
+        self._lock = asyncio.Lock()
+
+    def _current_month(self) -> str:
+        import datetime
+        return datetime.datetime.utcnow().strftime("%Y-%m")
+
+    async def check_and_reserve(
+        self, tenant_id: str, estimated_tokens: int
+    ) -> Tuple[bool, Optional[str]]:
+        async with self._lock:
+            budget = self.budgets.get(tenant_id)
+            if budget is None:
+                return False, "Unknown tenant"
+
+            now = time.monotonic()
+
+            # Roll over per-minute window if needed
+            if now - budget.minute_window_start >= 60.0:
+                budget.per_minute_used = 0
+                budget.minute_window_start = now
+
+            # Roll over monthly budget if needed
+            current_month = self._current_month()
+            if budget.month_str != current_month:
+                budget.monthly_used = 0
+                budget.month_str = current_month
+
+            # Check per-minute limit
+            if budget.per_minute_used + estimated_tokens > budget.per_minute_limit:
+                remaining = budget.per_minute_limit - budget.per_minute_used
+                return False, (
+                    f"Per-minute limit exceeded. "
+                    f"Requested {estimated_tokens} tokens, "
+                    f"{remaining} remaining in current window."
+                )
+
+            # Check monthly limit
+            if budget.monthly_used + estimated_tokens > budget.monthly_limit:
+                return False, "Monthly token budget exhausted"
+
+            # Reserve optimistically
+            budget.per_minute_used += estimated_tokens
+            budget.monthly_used += estimated_tokens
+            return True, None
+
+    async def settle(self, tenant_id: str, estimated_tokens: int, actual_tokens: int):
+        """Adjust reservation after the actual token count is known from the response."""
+        async with self._lock:
+            budget = self.budgets.get(tenant_id)
+            if budget is None:
+                return
+            delta = actual_tokens - estimated_tokens
+            budget.per_minute_used = max(0, budget.per_minute_used + delta)
+            budget.monthly_used = max(0, budget.monthly_used + delta)
+

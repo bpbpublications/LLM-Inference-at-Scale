@@ -1,0 +1,193 @@
+import plotly.graph_objects as go
+import plotly.io as pio
+import numpy as np
+import json
+
+# ── Chart 1 (fixed): KV Cache Memory vs Sequence Length ──────────────────────
+seq_lens = [2048, 8192, 32768, 65536, 131072]
+prec_bpe = {"FP16": 2.0, "FP8": 1.0, "INT8": 1.0, "INT4": 0.5}
+
+def kv_gb(T, bpe):
+    return 2 * 32 * 8 * 128 * T * bpe / (1024**3)
+
+fig1 = go.Figure()
+for prec, bpe in prec_bpe.items():
+    y = [kv_gb(T, bpe) for T in seq_lens]
+    fig1.add_trace(go.Scatter(
+        x=[f"{T//1024}K" for T in seq_lens],
+        y=y,
+        mode="lines+markers",
+        name=prec,
+        line=dict(width=3),
+        marker=dict(size=9),
+    ))
+
+fig1.update_layout(
+    title={"text": "KV Cache Memory Grows With Sequence Length<br><span style='font-size:15px;font-weight:normal'>Llama-3.1-8B, Batch=1 | FP16 vs Quantized Formats</span><br>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.08, xanchor='center', x=0.5),
+    margin=dict(l=80, r=40, t=120, b=80),
+    yaxis=dict(tickvals=[0, 2, 4, 6, 8, 10, 12, 14, 16, 18], tickformat=".0f"),
+)
+fig1.update_xaxes(title_text="Context Length")
+fig1.update_yaxes(title_text="KV Cache (GB)")
+fig1.write_image("kv_memory_vs_seqlen.png")
+with open("kv_memory_vs_seqlen.png.meta.json", "w") as f:
+    json.dump({"caption": "KV Cache Memory vs Sequence Length — Llama-3.1-8B", "description": "Line chart comparing KV cache memory across FP16, FP8, INT8, INT4 for increasing context lengths"}, f)
+
+# ── Chart 2 (fixed): Max Batch Size ──────────────────────────────────────────
+seq_labels = ["4K", "16K", "32K", "64K"]
+seq_vals   = [4096, 16384, 32768, 65536]
+remaining_gb = 64.0
+precisions = ["FP16", "FP8", "INT4"]
+prec_bpe2  = {"FP16": 2.0, "FP8": 1.0, "INT4": 0.5}
+
+fig2 = go.Figure()
+for prec in precisions:
+    bpe = prec_bpe2[prec]
+    max_bs = [max(int(remaining_gb / kv_gb(T, bpe)), 0) for T in seq_vals]
+    fig2.add_trace(go.Bar(name=prec, x=seq_labels, y=max_bs,
+                          text=max_bs, textposition="outside"))
+
+fig2.update_layout(
+    barmode="group",
+    title={"text": "Quantization Unlocks Larger Batches<br><span style='font-size:15px;font-weight:normal'>A100-80GB | Llama-3.1-8B | 64GB free after weights</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.08, xanchor='center', x=0.5),
+    margin=dict(l=80, r=40, t=130, b=80),
+)
+fig2.update_xaxes(title_text="Context Length", tickangle=0)
+fig2.update_yaxes(title_text="Max Batch Size")
+fig2.update_traces(cliponaxis=False)
+fig2.write_image("max_batch_size.png")
+with open("max_batch_size.png.meta.json", "w") as f:
+    json.dump({"caption": "Max Concurrent Batch Size by KV Quantization Format", "description": "Grouped bar chart showing how quantization increases max batch size on A100-80GB with Llama-3.1-8B"}, f)
+
+# ── Chart 3 (fixed): PSNR by Granularity ─────────────────────────────────────
+methods    = ["Per-Tensor", "Per-Token", "Per-Channel", "Per-Group (g=64)"]
+key_psnr   = [9.8, 19.5, 31.4, 34.8]
+value_psnr = [8.2, 37.2, 24.1, 39.0]
+
+fig3 = go.Figure()
+fig3.add_trace(go.Bar(name="Keys",   x=methods, y=key_psnr,
+                       text=[f"{v} dB" for v in key_psnr],   textposition="outside"))
+fig3.add_trace(go.Bar(name="Values", x=methods, y=value_psnr,
+                       text=[f"{v} dB" for v in value_psnr], textposition="outside"))
+
+fig3.update_layout(
+    barmode="group",
+    title={"text": "Finer Granularity Means Higher Quality (PSNR)<br><span style='font-size:15px;font-weight:normal'>INT8 | Higher PSNR = Lower Quantization Error</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.08, xanchor='center', x=0.5),
+    margin=dict(l=80, r=40, t=130, b=100),
+    yaxis=dict(range=[0, 48]),
+)
+fig3.update_xaxes(title_text="Quantization Granularity", tickangle=0)
+fig3.update_yaxes(title_text="PSNR (dB)")
+fig3.update_traces(cliponaxis=False)
+fig3.write_image("quantization_granularity_psnr.png")
+with open("quantization_granularity_psnr.png.meta.json", "w") as f:
+    json.dump({"caption": "Quantization Granularity vs PSNR for Keys and Values", "description": "Grouped bar chart comparing PSNR for different quantization granularities applied to attention keys and values in INT8"}, f)
+
+# ── Chart 4: Memory savings pie (FP16 vs FP8 vs INT4 breakdown) ──────────────
+labels = ["KV Cache\n(FP16)", "KV Cache\n(FP8)", "KV Cache\n(INT4)", "Model\nWeights"]
+# For Llama-3.1-8B, 32K ctx, batch 8
+kv_fp16 = kv_gb(32768, 2.0) * 8
+kv_fp8  = kv_gb(32768, 1.0) * 8
+kv_int4 = kv_gb(32768, 0.5) * 8
+weights = 16.0
+
+fig4 = go.Figure(go.Pie(
+    labels=["KV FP16", "KV FP8", "KV INT4", "Weights"],
+    values=[kv_fp16, kv_fp8, kv_int4, weights],
+    hole=0.35,
+    textinfo="label+percent+value",
+    texttemplate="%{label}<br>%{value:.1f}GB (%{percent})",
+))
+fig4.update_layout(
+    title={"text": "GPU Memory Split — FP16 vs Quantized KV<br><span style='font-size:15px;font-weight:normal'>Llama-3.1-8B | Batch=8 | Seq=32K</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=-0.15, xanchor='center', x=0.5),
+    margin=dict(l=40, r=40, t=120, b=80),
+    uniformtext_minsize=11,
+    uniformtext_mode='hide',
+)
+fig4.write_image("kv_memory_pie.png")
+with open("kv_memory_pie.png.meta.json", "w") as f:
+    json.dump({"caption": "GPU Memory: KV Cache vs Weights — Batch 8, Seq 32K", "description": "Donut pie chart showing memory split between KV cache in FP16/FP8/INT4 and model weights for Llama-3.1-8B"}, f)
+
+# ── Chart 5: Hardware support matrix as heatmap ───────────────────────────────
+gpus = ["V100 (Volta)", "A100 (Ampere)", "RTX 4090 (Ada)", "H100 (Hopper)", "B200 (Blackwell)"]
+formats = ["FP32", "FP16", "BF16", "INT8", "INT4", "FP8 E4M3", "FP8 E5M2", "FP4"]
+
+# 1 = full native support, 0.5 = partial/emulated, 0 = not supported
+support = [
+    [1, 1, 0, 1, 0, 0, 0, 0],   # V100
+    [1, 1, 1, 1, 1, 0, 0, 0],   # A100
+    [1, 1, 1, 1, 1, 1, 1, 0],   # RTX4090
+    [1, 1, 1, 1, 1, 1, 1, 0],   # H100
+    [1, 1, 1, 1, 1, 1, 1, 1],   # B200
+]
+
+text_map = {1: "✓ Native", 0.5: "~ Partial", 0: "✗ None"}
+text_grid = [[text_map[v] for v in row] for row in support]
+
+fig5 = go.Figure(go.Heatmap(
+    z=support,
+    x=formats,
+    y=gpus,
+    text=text_grid,
+    texttemplate="%{text}",
+    colorscale=[[0, "#e74c3c"], [0.5, "#f39c12"], [1, "#27ae60"]],
+    showscale=False,
+    xgap=3,
+    ygap=3,
+))
+fig5.update_layout(
+    title={"text": "GPU Precision Support Matrix for KV Cache<br><span style='font-size:15px;font-weight:normal'>Green = Native | Red = Unsupported</span>"},
+    margin=dict(l=160, r=40, t=120, b=100),
+    xaxis=dict(side="bottom"),
+)
+fig5.update_xaxes(title_text="Precision Format", tickangle=-20)
+fig5.update_yaxes(title_text="GPU Architecture")
+fig5.write_image("hardware_support_matrix.png")
+with open("hardware_support_matrix.png.meta.json", "w") as f:
+    json.dump({"caption": "GPU Precision Support Matrix — KV Cache Quantization", "description": "Heatmap showing which quantization formats are natively supported on each GPU generation from Volta to Blackwell"}, f)
+
+# ── Chart 6: Accuracy vs compression (perplexity vs precision) ──────────────
+fig6 = go.Figure()
+models_acc = {
+    "Llama-3.1-8B": {
+        "FP16":  8.12, "FP8":  8.14, "INT8": 8.19,
+        "INT4":  8.51, "INT2": 10.88
+    },
+    "Llama-2-13B": {
+        "FP16":  6.91, "FP8":  6.93, "INT8": 6.98,
+        "INT4":  7.25, "INT2": 9.42
+    },
+}
+compression = {"FP16": 1.0, "FP8": 2.0, "INT8": 2.0, "INT4": 4.0, "INT2": 8.0}
+
+for mname, data in models_acc.items():
+    prec_list = list(data.keys())
+    x = [compression[p] for p in prec_list]
+    y = [data[p] for p in prec_list]
+    fig6.add_trace(go.Scatter(
+        x=x, y=y,
+        mode="lines+markers+text",
+        name=mname,
+        text=prec_list,
+        textposition="top center",
+        line=dict(width=3),
+        marker=dict(size=10),
+    ))
+
+fig6.update_layout(
+    title={"text": "Accuracy Degrades as Compression Increases<br><span style='font-size:15px;font-weight:normal'>Perplexity on WikiText-2 (lower=better) | Simulated</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.08, xanchor='center', x=0.5),
+    margin=dict(l=80, r=40, t=130, b=80),
+)
+fig6.update_xaxes(title_text="Compression (x vs FP16)", tickvals=[1, 2, 4, 8])
+fig6.update_yaxes(title_text="Perplexity ↓ Better", range=[6, 12])
+fig6.write_image("accuracy_vs_compression.png")
+with open("accuracy_vs_compression.png.meta.json", "w") as f:
+    json.dump({"caption": "KV Cache Compression vs Perplexity Tradeoff", "description": "Line chart showing perplexity degradation as KV cache quantization increases from FP16 to INT2 for Llama models"}, f)
+
+print("All 6 charts done")
+

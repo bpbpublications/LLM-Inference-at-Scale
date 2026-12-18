@@ -1,0 +1,57 @@
+import numpy as np
+# ──────────────────────────────────────────────
+#  Original FP32 weights (e.g., a model layer)
+# ──────────────────────────────────────────────
+weights = np.array([0.5, -1.2, 3.1, -0.8, 2.4, -3.0, 0.1, 1.7], dtype=np.float32)
+print("=" * 55)
+print("ORIGINAL FP32 WEIGHTS")
+print("=" * 55)
+print(f"  Values : {weights}")
+print(f"  dtype  : {weights.dtype}")
+print(f"  Memory : {weights.nbytes} bytes\n")
+# ──────────────────────────────────────────────
+# STEP 1: Compute the Scale Factor
+# scale = max(|x|) / (2^(b-1) - 1)
+# For INT8 → b=8 → range is [-127, 127]
+# ──────────────────────────────────────────────
+b        = 8                        # target bit-width
+q_max    = 2 ** (b - 1) - 1        # = 127
+scale    = np.max(np.abs(weights)) / q_max
+print(f"STEP 1 — Compute Scale")
+print(f"  max(|weights|)  = {np.max(np.abs(weights)):.4f}")
+print(f"  q_max (INT8)    = {q_max}")
+print(f"  scale           = {scale:.6f}\n")
+# ──────────────────────────────────────────────
+# STEP 2: Quantize  →  q = round(x / scale)
+# ─────────────────────────────────────────────
+def quantize(x: np.ndarray, scale: float, q_max: int = 127) -> np.ndarray:
+    """Symmetric INT8 quantization."""
+    scale = np.max(np.abs(x)) / q_max         # compute scale factor
+    quantized = np.round(x / scale).astype(np.int8)  # map to [-127, 127]
+    return quantized
+
+weights_q = quantize(weights, scale)
+print(f"STEP 2 — Quantize (FP32 → INT8)")
+print(f"  Quantized values : {weights_q}")
+print(f"  dtype            : {weights_q.dtype}")
+print(f"  Memory           : {weights_q.nbytes} bytes")
+print(f"  Memory saved     : {weights.nbytes // weights_q.nbytes}× smaller\n")
+# ──────────────────────────────────────────────
+# STEP 3: Dequantize  →  x̂ = q × scale
+# ──────────────────────────────────────────────
+def dequantize(q: np.ndarray, scale: float) -> np.ndarray:
+    return q.astype(np.float32) * scale
+weights_deq = dequantize(weights_q, scale)
+print(f"STEP 3 — Dequantize (INT8 → FP32 approx)")
+print(f"  Recovered values : {np.round(weights_deq, 4)}\n")
+# ──────────────────────────────────────────────
+# STEP 4: Measure Error
+# ──────────────────────────────────────────────
+abs_error = np.abs(weights - weights_deq)
+print(f"STEP 4 — Error Analysis")
+print(f"  {'Original':>10}  {'Quantized':>10}  {'Recovered':>10}  {'Abs Error':>10}")
+print(f"  {'-'*46}")
+for orig, q, rec, err in zip(weights, weights_q, weights_deq, abs_error):
+    print(f"  {orig:>10.4f}  {int(q):>10}  {rec:>10.4f}  {err:>10.6f}")
+print(f"\n  Mean Absolute Error : {np.mean(abs_error):.6f}")
+print(f"  Max Absolute Error  : {np.max(abs_error):.6f}")

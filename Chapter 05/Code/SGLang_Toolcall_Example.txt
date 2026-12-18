@@ -1,0 +1,308 @@
+from sglang import assistant_begin, assistant_end
+from sglang import assistant, function, gen, system, user
+from sglang import image
+from sglang import RuntimeEndpoint
+from sglang.lang.api import set_default_backend
+from sglang.srt.utils import load_image
+from sglang.test.doc_patch import launch_server_cmd
+from sglang.utils import print_highlight, terminate_process, wait_for_server
+
+server_process, port = launch_server_cmd(
+    "python -m sglang.launch_server --model-path Qwen/Qwen2.5-7B-Instruct --host 0.0.0.0 --log-level warning"
+)
+
+wait_for_server(f"http://localhost:{port}", process=server_process)
+print(f"Server started on http://localhost:{port}")
+
+set_default_backend(RuntimeEndpoint(f"http://localhost:{port}"))
+
+import sglang as sgl
+
+# ── SGLang function definition ───────────────────────────────────────────────
+@sgl.function
+def evaluate_three_answers(s, question):
+    s += sgl.user(question)
+    forks = s.fork(3)  # Three children share parent KV cache
+
+    for f in forks:
+        f += sgl.assistant(sgl.gen("answer", max_tokens=64,
+                                    temperature=0.8))
+        meta = f.get_meta_info("answer")
+        print(meta)  # Shows prompt_tokens, cached_tokens
+
+
+    # Collect all three answers
+    answers = [f["answer"] for f in forks]
+    s += sgl.user(f"Given these answers: {answers}, which is best?")
+    s += sgl.assistant(sgl.gen("verdict", max_tokens=32))
+
+
+# ── Sample questions ─────────────────────────────────────────────────────────
+questions = [
+    "What is the best strategy to learn a new programming language efficiently?",
+    "How would you explain recursion to a 10-year-old?",
+    "What are the trade-offs between REST and GraphQL APIs?",
+]
+
+
+# ── Run & display results ────────────────────────────────────────────────────
+def run_and_display(question: str):
+    state = evaluate_three_answers.run(question=question)
+
+    print(f"Question : {question}\n")
+
+    # Re-run forks locally to display answers (state holds merged context)
+    # Access fork answers via the parent state's collected answers
+    verdict = state["verdict"]
+
+    print(f"Verdict  : {verdict}")
+    print("\n── Full conversation ──")
+    print(state.text())
+    print("=" * 70)
+
+for q in questions:
+        run_and_display(q)
+
+
+#Basic Usage
+#The most simple way of using SGLang frontend language is a simple question answer dialog between a user and an assistant.
+
+@function
+def basic_qa(s, question):
+    s += system(f"You are a helpful assistant than can answer questions.")
+    s += user(question)
+    s += assistant(gen("answer", max_tokens=512))
+
+import sglang as sgl
+import json
+import re
+
+# ── 1. Define the regex derived from a JSON schema ───────────────────────────
+# Schema: { "title": str, "severity": "low|medium|high", "steps": [str], "fixed": bool }
+
+bug_report_regex = (
+    r'\{'
+    r'"title": "[^"]{5,60}", '
+    r'"severity": "(low|medium|high)", '
+    r'"steps": \["[^"]{3,80}"(, "[^"]{3,80}"){0,4}\], '
+    r'"fixed": (true|false)'
+    r'\}'
+)
+
+# ── 2. SGLang function — FSM is compiled from this regex ─────────────────────
+@sgl.function
+def extract_bug_report(s, description):
+    s += sgl.system("You are a helpful assistant that extracts structured bug reports.")
+    s += sgl.user(f"Extract a bug report from this description:\n\n{description}")
+    s += sgl.assistant(
+        sgl.gen(
+            "bug_json",
+            max_tokens=200,
+            regex=bug_report_regex   # <-- FSM is built from this regex
+        )
+    )
+
+# ── 3. Connect to SGLang server ───────────────────────────────────────────────
+sgl.set_default_backend(sgl.RuntimeEndpoint("http://localhost:37102"))
+
+# ── 4. Sample inputs ──────────────────────────────────────────────────────────
+descriptions = [
+    "Login button crashes the app on Android 13. Happens every time you tap it quickly twice. Not yet fixed.",
+    "Search returns wrong results when query has special characters. Reproducible: type '&amp;test' in search box. Marked as resolved.",
+]
+
+# ── 5. Run and verify ─────────────────────────────────────────────────────────
+def run_and_verify(desc):
+    state = extract_bug_report.run(description=desc)
+    raw = state["bug_json"]
+
+    print("── Raw Output ──")
+    print(raw)
+
+    # Verify 1: Is it valid JSON?
+    try:
+        parsed = json.loads(raw)
+        print("✅ Valid JSON")
+    except json.JSONDecodeError as e:
+        print(f"❌ Invalid JSON: {e}")
+        return
+
+    # Verify 2: Does it match the regex (FSM was enforcing this)?
+    if re.fullmatch(bug_report_regex, raw):
+        print("✅ Matches FSM regex schema")
+    else:
+        print("❌ Regex mismatch (unexpected)")
+
+    # Verify 3: Check field constraints
+    assert parsed["severity"] in ("low", "medium", "high"), "Bad severity"
+    assert isinstance(parsed["fixed"], bool), "fixed must be bool"
+    assert 5 <= len(parsed["title"]) <= 60, "title length out of range"
+    print(f"✅ Fields valid → severity={parsed['severity']}, fixed={parsed['fixed']}")
+    print(f"   Title   : {parsed['title']}")
+    print(f"   Steps   : {parsed['steps']}")
+    print("=" * 60)
+
+for d in descriptions:
+    run_and_verify(d)
+
+
+import sglang as sgl
+import json
+import re
+
+# ── 1. Regex derived from schema: {"name": string, "score": integer} ──────────
+name_score_regex = r'\{"name": "[A-Za-z ]{2,40}", "score": (100|[1-9][0-9]|[0-9])\}'
+
+# ── 2. SGLang function — FSM compiled from this regex ────────────────────────
+@sgl.function
+def extract_name_score(s, description):
+    s += sgl.system("You extract a person's name and score from text. Respond only with valid JSON.")
+    s += sgl.user(f"Extract the name and score from:\n\n{description}")
+    s += sgl.assistant(
+        sgl.gen(
+            "result",
+            max_tokens=60,
+            regex=name_score_regex   # FSM is built and enforced from this regex
+        )
+    )
+
+# ── 3. Connect to SGLang server ───────────────────────────────────────────────
+sgl.set_default_backend(sgl.RuntimeEndpoint("http://localhost:37102"))
+
+# ── 4. Sample inputs ──────────────────────────────────────────────────────────
+descriptions = [
+    "Alice completed the test and got 87 out of 100.",
+    "The participant named Bob scored a perfect 100 on the evaluation.",
+    "After the exam, Carol received a score of 42.",
+]
+
+# ── 5. Run and verify ─────────────────────────────────────────────────────────
+def run_and_verify(desc):
+    state = extract_name_score.run(description=desc)
+    raw = state["result"]
+
+    print(f"Input   : {desc}")
+    print(f"Output  : {raw}")
+
+    # Verify 1: Valid JSON?
+    try:
+        parsed = json.loads(raw)
+        print("✅ Valid JSON")
+    except json.JSONDecodeError as e:
+        print(f"❌ Invalid JSON: {e}")
+        return
+
+    # Verify 2: Matches FSM regex?
+    if re.fullmatch(name_score_regex, raw):
+        print("✅ Matches FSM regex schema")
+    else:
+        print("❌ Regex mismatch (unexpected — FSM may have been bypassed)")
+
+    # Verify 3: Field type constraints
+    assert isinstance(parsed["name"], str) and len(parsed["name"]) >= 2, "name invalid"
+    assert isinstance(parsed["score"], int) and 0 <= parsed["score"] <= 100, "score out of range"
+    print(f"✅ Fields valid → name='{parsed['name']}', score={parsed['score']}")
+    print("=" * 55)
+
+for d in descriptions:
+    run_and_verify(d)
+
+
+import sglang as sgl
+import math
+import datetime
+import re
+
+# ── Tool implementations ─────────────────────────────────────────────────────
+def calculator(expression: str) -> str:
+    """Safely evaluate a math expression."""
+    try:
+        # Only allow safe math characters
+        if re.fullmatch(r"[\d\s\+\-\*\/\.\(\)\%\^]+", expression):
+            result = eval(expression, {"__builtins__": {}}, {"sqrt": math.sqrt, "pi": math.pi})
+            return str(result)
+        return "Error: Invalid expression"
+    except Exception as e:
+        return f"Error: {e}"
+
+def get_date(args: str = "") -> str:
+    """Return the current date."""
+    return datetime.datetime.now().strftime("%A, %B %d, %Y")
+
+def word_count(text: str) -> str:
+    """Count words in a given text."""
+    count = len(text.strip().split())
+    return f"{count} words"
+
+# Tool registry
+TOOLS = {
+    "calculator": calculator,
+    "get_date":   get_date,
+    "word_count": word_count,
+}
+
+TOOLS_DESCRIPTION = """
+You have access to these tools. Call them EXACTLY as shown:
+  - TOOL: calculator(2 + 2 * 10)      → evaluates a math expression
+  - TOOL: get_date()                   → returns today's date
+  - TOOL: word_count(some text here)   → counts words in the text
+When done, respond with exactly: DONE
+"""
+
+
+# ── Tool dispatcher ──────────────────────────────────────────────────────────
+def execute_tool(action: str) -> str:
+    """Parse a TOOL: name(args) string and call the matching function."""
+    match = re.match(r"TOOL:\s*(\w+)\(([^)]*)\)", action)
+    if not match:
+        return "Error: Could not parse tool call."
+    name, args = match.group(1), match.group(2).strip()
+    if name not in TOOLS:
+        return f"Error: Unknown tool '{name}'"
+    return TOOLS[name](args)
+
+
+# ── SGLang function definition ───────────────────────────────────────────────
+@sgl.function
+def tool_use_agent(s, user_query, tools):
+    s += sgl.system(f"You are an agent with access to tools.\n{tools}")
+    s += sgl.user(user_query)
+
+    for _ in range(5):  # Maximum 5 tool calls
+        s += sgl.assistant(sgl.gen("action", max_tokens=64,
+                                    regex=r'(TOOL: \w+\([^)]*\)|DONE)'))
+        action = s["action"]
+
+        if action.startswith("DONE"):
+            break
+
+        # Execute tool locally and continue session
+        tool_result = execute_tool(action)
+        s += sgl.user(f"Tool result: {tool_result}")
+
+    s += sgl.assistant(sgl.gen("final_answer", max_tokens=128))
+
+
+# ── Run & display results ────────────────────────────────────────────────────
+def run_and_display(query: str):
+    state = tool_use_agent.run(user_query=query, tools=TOOLS_DESCRIPTION)
+
+    print(f"Query       : {query}")
+    print(f"Final Answer: {state['final_answer']}")
+    print("\n── Full conversation ──")
+    print(state.text())
+    print("=" * 70)
+
+
+
+
+
+queries = [
+        "What is 128 * 37 + 56?",
+        "What day is today?",
+        "How many words are in: The quick brown fox jumps over the lazy dog",
+]
+
+for q in queries:
+        run_and_display(q)
+

@@ -1,0 +1,451 @@
+from sglang import assistant_begin, assistant_end
+from sglang import assistant, function, gen, system, user
+from sglang import image
+from sglang import RuntimeEndpoint
+from sglang.lang.api import set_default_backend
+from sglang.srt.utils import load_image
+from sglang.test.doc_patch import launch_server_cmd
+from sglang.utils import print_highlight, terminate_process, wait_for_server
+
+server_process, port = launch_server_cmd(
+    "python -m sglang.launch_server --model-path Qwen/Qwen2.5-7B-Instruct --host 0.0.0.0 --log-level warning"
+)
+
+wait_for_server(f"http://localhost:{port}", process=server_process)
+print(f"Server started on http://localhost:{port}")
+
+set_default_backend(RuntimeEndpoint(f"http://localhost:{port}"))
+
+#Basic Usage
+#The most simple way of using SGLang frontend language is a simple question answer dialog between a user and an assistant.
+
+@function
+def basic_qa(s, question):
+    s += system(f"You are a helpful assistant than can answer questions.")
+    s += user(question)
+    s += assistant(gen("answer", max_tokens=512))
+
+state = basic_qa("List 3 countries and their capitals.")
+print_highlight(state["answer"])
+
+@function
+def multi_turn_qa(s):
+    s += system(f"You are a helpful assistant than can answer questions.")
+    s += user("Please give me a list of 3 countries and their capitals.")
+    s += assistant(gen("first_answer", max_tokens=512))
+    s += user("Please give me another list of 3 countries and their capitals.")
+    s += assistant(gen("second_answer", max_tokens=512))
+    return s
+
+
+state = multi_turn_qa()
+print_highlight(state["first_answer"])
+print_highlight(state["second_answer"])
+
+import sglang as sgl
+
+# ── Sample finance document ──────────────────────────────────────────────────
+finance_document = """
+Acme Corp reported a record net revenue of $4.2 billion in Q3 2024, 
+representing a 12% year-over-year increase. Operating expenses rose 
+marginally to $1.8 billion, while EBITDA climbed to $980 million. 
+The board of directors approved a quarterly dividend of $0.85 per share, 
+payable to shareholders of record as of November 15, 2024. The company 
+also announced a $500 million share buyback program to be executed over 
+the next 18 months.
+"""
+
+# ── SGLang function definition ───────────────────────────────────────────────
+@sgl.function
+def classify_and_explain(s, document):
+    s += sgl.system("You are a document classifier.")
+    s += sgl.user(f"Classify this document: {document}")
+    s += sgl.assistant(sgl.gen("category", max_tokens=10,
+                                choices=["finance", "legal", "medical"]))
+    s += sgl.user("Now explain your classification in one sentence.")
+    s += sgl.assistant(sgl.gen("explanation", max_tokens=64))
+
+# ── Run the function ─────────────────────────────────────────────────────────
+
+    # Connect to a running SGLang server
+sgl.set_default_backend(sgl.RuntimeEndpoint("http://localhost:35145"))
+
+state = classify_and_explain.run(document=finance_document)
+
+print("Category   :", state["category"])
+print("Explanation:", state["explanation"])
+print("\n── Full conversation ──")
+print(state.text())
+
+@function
+def tool_use(s, question):
+    s += assistant(
+        "To answer this question: "
+        + question
+        + ". I need to use a "
+        + gen("tool", choices=["calculator", "search engine"])
+        + ". "
+    )
+
+    if s["tool"] == "calculator":
+        s += assistant("The math expression is: " + gen("expression"))
+    elif s["tool"] == "search engine":
+        s += assistant("The key word to search is: " + gen("word"))
+
+
+state = tool_use("What is 2 * 2?")
+print_highlight(state["tool"])
+print_highlight(state["expression"])
+
+@function
+def tip_suggestion(s):
+    s += assistant(
+        "Here are two tips for staying healthy: "
+        "1. Balanced Diet. 2. Regular Exercise.\n\n"
+    )
+
+    forks = s.fork(2)
+    for i, f in enumerate(forks):
+        f += assistant(
+            f"Now, expand tip {i+1} into a paragraph:\n"
+            + gen("detailed_tip", max_tokens=256, stop="\n\n")
+        )
+
+    s += assistant("Tip 1:" + forks[0]["detailed_tip"] + "\n")
+    s += assistant("Tip 2:" + forks[1]["detailed_tip"] + "\n")
+    s += assistant(
+        "To summarize the above two tips, I can say:\n" + gen("summary", max_tokens=512)
+    )
+
+
+state = tip_suggestion()
+print_highlight(state["summary"])
+
+@function
+def regular_expression_gen(s):
+    s += user("What is the IP address of the Google DNS servers?")
+    s += assistant(
+        gen(
+            "answer",
+            temperature=0,
+            regex=r"((25[0-5]|2[0-4]\d|[01]?\d\d?).){3}(25[0-5]|2[0-4]\d|[01]?\d\d?)",
+        )
+    )
+
+
+state = regular_expression_gen()
+print_highlight(state["answer"])
+
+character_regex = (
+    r"""\{\n"""
+    + r"""    "name": "[\w\d\s]{1,16}",\n"""
+    + r"""    "house": "(Gryffindor|Slytherin|Ravenclaw|Hufflepuff)",\n"""
+    + r"""    "blood status": "(Pure-blood|Half-blood|Muggle-born)",\n"""
+    + r"""    "occupation": "(student|teacher|auror|ministry of magic|death eater|order of the phoenix)",\n"""
+    + r"""    "wand": \{\n"""
+    + r"""        "wood": "[\w\d\s]{1,16}",\n"""
+    + r"""        "core": "[\w\d\s]{1,16}",\n"""
+    + r"""        "length": [0-9]{1,2}\.[0-9]{0,2}\n"""
+    + r"""    \},\n"""
+    + r"""    "alive": "(Alive|Deceased)",\n"""
+    + r"""    "patronus": "[\w\d\s]{1,16}",\n"""
+    + r"""    "bogart": "[\w\d\s]{1,16}"\n"""
+    + r"""\}"""
+)
+
+
+@function
+def character_gen(s, name):
+    s += user(
+        f"{name} is a character in Harry Potter. Please fill in the following information about this character."
+    )
+    s += assistant(gen("json_output", max_tokens=256, regex=character_regex))
+
+
+state = character_gen("Harry Potter")
+print_highlight(state["json_output"])
+
+@function
+def text_qa(s, question):
+    s += user(question)
+    s += assistant(gen("answer", stop="\n"))
+
+
+states = text_qa.run_batch(
+    [
+        {"question": "What is the capital of the United Kingdom?"},
+        {"question": "What is the capital of France?"},
+        {"question": "What is the capital of Japan?"},
+    ],
+    progress_bar=True,
+)
+
+for i, state in enumerate(states):
+    print_highlight(f"Answer {i+1}: {states[i]['answer']}")
+
+@function
+def text_qa(s, question):
+    s += user(question)
+    s += assistant(gen("answer", stop="\n"))
+
+
+state = text_qa.run(
+    question="What is the capital of France?", temperature=0.1, stream=True
+)
+
+for out in state.text_iter():
+    print(out, end="", flush=True)
+
+
+@function
+def chat_example(s):
+    s += system("You are a helpful assistant.")
+    # Same as: s += s.system("You are a helpful assistant.")
+
+    with s.user():
+        s += "Question: What is the capital of France?"
+
+    s += assistant_begin()
+    s += "Answer: " + gen("answer", max_tokens=100, stop="\n")
+    s += assistant_end()
+
+
+state = chat_example()
+print_highlight(state["answer"])
+
+import sglang as sgl
+
+# ── SGLang function definition ───────────────────────────────────────────────
+@sgl.function
+def multi_step_agent(s, question):
+    s += sgl.system("You are a precise reasoning agent.")
+    s += sgl.user(question)
+    s += sgl.assistant(sgl.gen("reasoning", max_tokens=128))
+
+    # Ordinary Python branching on model output
+    if "uncertain" in s["reasoning"].lower():
+        s += sgl.user("Please provide a confidence score from 0 to 100.")
+        s += sgl.assistant(sgl.gen("confidence", max_tokens=8,
+                                    regex=r"\d{1,3}"))
+    else:
+        s += sgl.user("Summarize your answer in one sentence.")
+        s += sgl.assistant(sgl.gen("summary", max_tokens=32))
+
+
+# ── Sample questions ─────────────────────────────────────────────────────────
+# Branch 1: Model likely responds with uncertainty → triggers confidence score
+uncertain_question = (
+    "Will quantum computers completely replace classical computers by 2030?"
+)
+
+# Branch 2: Model likely responds confidently → triggers summary
+confident_question = (
+    "What is the time complexity of binary search on a sorted array?"
+)
+
+
+# ── Run & display results ────────────────────────────────────────────────────
+def run_and_display(question: str):
+    state = multi_step_agent.run(question=question)
+    print(state)
+
+    print(f"Question  : {question}")
+    print(f"Reasoning : {state['reasoning']}")
+
+    if "confidence" in state:
+        print(f"Confidence: {state['confidence']} / 100  [uncertain branch]")
+    else:
+        print(f"Summary   : {state['summary']}  [confident branch]")
+
+    print("\n── Full conversation ──")
+    print(state.text())
+    print("=" * 60)
+
+run_and_display(uncertain_question)
+run_and_display(confident_question)
+
+questions = [
+    {"question": uncertain_question},
+    {"question": confident_question},
+    {"question": "Is dark matter made of WIMPs or axions?"},       # likely uncertain
+    {"question": "What is the derivative of sin(x)?"},             # likely confident
+]
+
+states = multi_step_agent.run_batch(questions, num_threads="auto", progress_bar=True)
+
+for s in states:
+    branch = f"Confidence: {s['confidence']}" if "confidence" in s else f"Summary: {s['summary']}"
+    print(f"Reasoning snippet: {s['reasoning'][:60]}...")
+    print(f"→ {branch}\n")
+
+
+import sglang as sgl
+
+# ── SGLang function definition ───────────────────────────────────────────────
+@sgl.function
+def evaluate_three_answers(s, question):
+    s += sgl.user(question)
+    forks = s.fork(3)  # Three children share parent KV cache
+
+    for f in forks:
+        f += sgl.assistant(sgl.gen("answer", max_tokens=64,
+                                    temperature=0.8))
+
+    # Collect all three answers
+    answers = [f["answer"] for f in forks]
+    s += sgl.user(f"Given these answers: {answers}, which is best?")
+    s += sgl.assistant(sgl.gen("verdict", max_tokens=32))
+
+
+# ── Sample questions ─────────────────────────────────────────────────────────
+questions = [
+    "What is the best strategy to learn a new programming language efficiently?",
+    "How would you explain recursion to a 10-year-old?",
+    "What are the trade-offs between REST and GraphQL APIs?",
+]
+
+
+# ── Run & display results ────────────────────────────────────────────────────
+def run_and_display(question: str):
+    state = evaluate_three_answers.run(question=question)
+
+    print(f"Question : {question}\n")
+
+    # Re-run forks locally to display answers (state holds merged context)
+    # Access fork answers via the parent state's collected answers
+    verdict = state["verdict"]
+
+    print(f"Verdict  : {verdict}")
+    print("\n── Full conversation ──")
+    print(state.text())
+    print("=" * 70)
+
+for q in questions:
+        run_and_display(q)
+
+
+
+
+import sglang as sgl
+@sgl.function
+def evaluate_three_answers(s, question):
+    s += sgl.user(question)
+    forks = s.fork(3)
+
+    for i, f in enumerate(forks):
+        f += sgl.assistant(sgl.gen("answer", max_tokens=64, temperature=0.8))
+
+    answers = [f["answer"] for f in forks]
+
+    # Display each candidate before verdict
+    for i, ans in enumerate(answers, 1):
+        print(f"  Candidate {i}: {ans}")
+
+    s += sgl.user(f"Given these answers: {answers}, which is best?")
+    s += sgl.assistant(sgl.gen("verdict", max_tokens=32))
+
+
+
+question = "What is the best strategy to learn a new programming language efficiently?"
+state = evaluate_three_answers.run(question=question)
+
+print(f"\nFinal Verdict: {state['verdict']}")
+
+import sglang as sgl
+import math
+import datetime
+import re
+
+# ── Tool implementations ─────────────────────────────────────────────────────
+def calculator(expression: str) -> str:
+    """Safely evaluate a math expression."""
+    try:
+        # Only allow safe math characters
+        if re.fullmatch(r"[\d\s\+\-\*\/\.\(\)\%\^]+", expression):
+            result = eval(expression, {"__builtins__": {}}, {"sqrt": math.sqrt, "pi": math.pi})
+            return str(result)
+        return "Error: Invalid expression"
+    except Exception as e:
+        return f"Error: {e}"
+
+def get_date(args: str = "") -> str:
+    """Return the current date."""
+    return datetime.datetime.now().strftime("%A, %B %d, %Y")
+
+def word_count(text: str) -> str:
+    """Count words in a given text."""
+    count = len(text.strip().split())
+    return f"{count} words"
+
+# Tool registry
+TOOLS = {
+    "calculator": calculator,
+    "get_date":   get_date,
+    "word_count": word_count,
+}
+
+TOOLS_DESCRIPTION = """
+You have access to these tools. Call them EXACTLY as shown:
+  - TOOL: calculator(2 + 2 * 10)      → evaluates a math expression
+  - TOOL: get_date()                   → returns today's date
+  - TOOL: word_count(some text here)   → counts words in the text
+When done, respond with exactly: DONE
+"""
+
+
+# ── Tool dispatcher ──────────────────────────────────────────────────────────
+def execute_tool(action: str) -> str:
+    """Parse a TOOL: name(args) string and call the matching function."""
+    match = re.match(r"TOOL:\s*(\w+)\(([^)]*)\)", action)
+    if not match:
+        return "Error: Could not parse tool call."
+    name, args = match.group(1), match.group(2).strip()
+    if name not in TOOLS:
+        return f"Error: Unknown tool '{name}'"
+    return TOOLS[name](args)
+
+
+# ── SGLang function definition ───────────────────────────────────────────────
+@sgl.function
+def tool_use_agent(s, user_query, tools):
+    s += sgl.system(f"You are an agent with access to tools.\n{tools}")
+    s += sgl.user(user_query)
+
+    for _ in range(5):  # Maximum 5 tool calls
+        s += sgl.assistant(sgl.gen("action", max_tokens=64,
+                                    regex=r'(TOOL: \w+\([^)]*\)|DONE)'))
+        action = s["action"]
+
+        if action.startswith("DONE"):
+            break
+
+        # Execute tool locally and continue session
+        tool_result = execute_tool(action)
+        s += sgl.user(f"Tool result: {tool_result}")
+
+    s += sgl.assistant(sgl.gen("final_answer", max_tokens=128))
+
+
+# ── Run & display results ────────────────────────────────────────────────────
+def run_and_display(query: str):
+    state = tool_use_agent.run(user_query=query, tools=TOOLS_DESCRIPTION)
+
+    print(f"Query       : {query}")
+    print(f"Final Answer: {state['final_answer']}")
+    print("\n── Full conversation ──")
+    print(state.text())
+    print("=" * 70)
+
+
+
+
+
+queries = [
+        "What is 128 * 37 + 56?",
+        "What day is today?",
+        "How many words are in: The quick brown fox jumps over the lazy dog",
+]
+
+for q in queries:
+        run_and_display(q)
+

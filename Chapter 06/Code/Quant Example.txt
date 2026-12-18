@@ -1,0 +1,130 @@
+import numpy as np
+
+# ─────────────────────────────────────────────────────────────
+# Correct Quantization: Symmetric AND Asymmetric
+# ─────────────────────────────────────────────────────────────
+
+weights = np.array([0.5, -1.2, 3.1, -0.8, 2.4, -3.0, 0.1, 1.7], dtype=np.float32)
+b = 8   # target bit-width
+
+print("=" * 60)
+print("  ORIGINAL FP32 WEIGHTS")
+print("=" * 60)
+print(f"  Values : {weights}")
+print(f"  dtype  : {weights.dtype}  |  Memory: {weights.nbytes} bytes\n")
+
+
+# ─────────────────────────────────────────────────────────────
+# METHOD 1 — SYMMETRIC INT8
+# Formula:  s = max(|x|) / (2^(b-1) - 1)
+#           q = clip( round(x / s), -127, 127 )
+#          x̂ = q * s
+# ─────────────────────────────────────────────────────────────
+def quantize_symmetric(x: np.ndarray, b: int = 8):
+    """
+    Symmetric INT8 quantization.
+    - Single scale, no zero-point.
+    - Best for: weights, activations balanced around zero.
+    """
+    q_max = 2 ** (b - 1) - 1                        # 127
+    scale = np.max(np.abs(x)) / q_max               # step size
+    q     = np.clip(np.round(x / scale),
+                    -q_max, q_max).astype(np.int8)
+    return q, scale
+
+def dequantize_symmetric(q: np.ndarray, scale: float) -> np.ndarray:
+    """x̂ = q * scale"""
+    return q.astype(np.float32) * scale
+
+
+# ─────────────────────────────────────────────────────────────
+# METHOD 2 — ASYMMETRIC INT8
+# Formula:  s = (max(x) - min(x)) / (2^b - 1)
+#           z = clip( round(-min(x) / s) - 2^(b-1), -128, 127 )
+#           q = clip( round(x / s) + z, -128, 127 )
+#          x̂ = (q - z) * s
+# ─────────────────────────────────────────────────────────────
+def quantize_asymmetric(x: np.ndarray, b: int = 8):
+    """
+    Asymmetric INT8 quantization.
+    - Scale + zero-point shift; uses full [-128, 127] range.
+    - Best for: ReLU outputs, one-sided or skewed distributions.
+    """
+    q_min = -(2 ** (b - 1))                          # -128
+    q_max =  (2 ** (b - 1)) - 1                      # +127
+    n_levels = 2 ** b - 1                            # 255
+
+    scale      = (np.max(x) - np.min(x)) / n_levels
+    zero_point = np.clip(np.round(-np.min(x) / scale) + q_min,
+                         q_min, q_max).astype(np.int32)
+
+    q = np.clip(np.round(x / scale) + zero_point,
+                q_min, q_max).astype(np.int8)
+    return q, scale, int(zero_point)
+
+def dequantize_asymmetric(q: np.ndarray, scale: float, zero_point: int) -> np.ndarray:
+    """x̂ = (q - z) * scale"""
+    return (q.astype(np.int32) - zero_point).astype(np.float32) * scale
+
+
+# ─────────────────────────────────────────────────────────────
+# STEP 1 — Symmetric Quantization
+# ─────────────────────────────────────────────────────────────
+q_sym, scale_sym = quantize_symmetric(weights, b)
+deq_sym          = dequantize_symmetric(q_sym, scale_sym)
+err_sym          = np.abs(weights - deq_sym)
+
+print("=" * 60)
+print("  METHOD 1 — SYMMETRIC INT8")
+print("=" * 60)
+print(f"  scale          = max(|x|) / 127 = {scale_sym:.6f}")
+print(f"  zero_point     = 0  (always, by definition)")
+print(f"  INT8 range used: [-127, +127]\n")
+print(f"  Quantized : {q_sym}")
+print(f"  Recovered : {np.round(deq_sym, 4)}\n")
+print(f"  {'Original':>10}  {'INT8 q':>8}  {'Recovered':>10}  {'Abs Error':>10}")
+print(f"  {'-'*46}")
+for w, q, r, e in zip(weights, q_sym, deq_sym, err_sym):
+    print(f"  {w:>10.4f}  {int(q):>8}  {r:>10.4f}  {e:>10.6f}")
+print(f"\n  MAE      : {np.mean(err_sym):.6f}")
+print(f"  Max Error: {np.max(err_sym):.6f}\n")
+
+
+# ─────────────────────────────────────────────────────────────
+# STEP 2 — Asymmetric Quantization
+# ─────────────────────────────────────────────────────────────
+q_asym, scale_asym, zp = quantize_asymmetric(weights, b)
+deq_asym                = dequantize_asymmetric(q_asym, scale_asym, zp)
+err_asym                = np.abs(weights - deq_asym)
+
+print("=" * 60)
+print("  METHOD 2 — ASYMMETRIC INT8")
+print("=" * 60)
+print(f"  scale          = (max - min) / 255 = {scale_asym:.6f}")
+print(f"  zero_point     = {zp}  (shifts grid to cover [min, max])")
+print(f"  INT8 range used: [-128, +127]  (full 256 levels)\n")
+print(f"  Quantized : {q_asym}")
+print(f"  Recovered : {np.round(deq_asym, 4)}\n")
+print(f"  {'Original':>10}  {'INT8 q':>8}  {'Recovered':>10}  {'Abs Error':>10}")
+print(f"  {'-'*46}")
+for w, q, r, e in zip(weights, q_asym, deq_asym, err_asym):
+    print(f"  {w:>10.4f}  {int(q):>8}  {r:>10.4f}  {e:>10.6f}")
+print(f"\n  MAE      : {np.mean(err_asym):.6f}")
+print(f"  Max Error: {np.max(err_asym):.6f}\n")
+
+
+# ─────────────────────────────────────────────────────────────
+# STEP 3 — Side-by-side comparison
+# ─────────────────────────────────────────────────────────────
+print("=" * 60)
+print("  COMPARISON SUMMARY")
+print("=" * 60)
+print(f"  {'Metric':<22}  {'Symmetric':>12}  {'Asymmetric':>12}")
+print(f"  {'-'*50}")
+print(f"  {'Scale':<22}  {scale_sym:>12.6f}  {scale_asym:>12.6f}")
+print(f"  {'Zero-point':<22}  {'0 (none)':>12}  {zp:>12}")
+print(f"  {'INT8 levels used':<22}  {'254 of 254':>12}  {'256 of 256':>12}")
+print(f"  {'MAE':<22}  {np.mean(err_sym):>12.6f}  {np.mean(err_asym):>12.6f}")
+print(f"  {'Max Error':<22}  {np.max(err_sym):>12.6f}  {np.max(err_asym):>12.6f}")
+print(f"  {'Memory (INT8)':<22}  {q_sym.nbytes:>11} B  {q_asym.nbytes:>11} B")
+print(f"  {'vs FP32':<22}  {weights.nbytes // q_sym.nbytes:>10}×   {weights.nbytes // q_asym.nbytes:>10}×")

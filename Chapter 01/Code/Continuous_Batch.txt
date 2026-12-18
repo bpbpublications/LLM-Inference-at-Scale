@@ -1,0 +1,410 @@
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from typing import List, Dict, Tuple, Optional
+import time
+from dataclasses import dataclass, field
+
+
+# ═══════════════════════════════════════════════════════════════════════════ #
+#  DATA STRUCTURES                                                            #
+# ═══════════════════════════════════════════════════════════════════════════ #
+
+@dataclass
+class Request:
+    """Single inference request with arrival metadata."""
+    id: int
+    prompt: str
+    max_new_tokens: int
+    arrival_time: float = field(default_factory=time.time)
+
+
+@dataclass
+class Sequence:
+    """Live sequence being decoded inside the continuous batcher."""
+    request: Request
+    input_ids: torch.Tensor
+    attention_mask: torch.Tensor
+    position_ids: torch.Tensor
+    past_key_values: Optional[tuple] = None
+    generated_ids: List[int] = field(default_factory=list)
+    prefilled: bool = False
+    finished: bool = False
+    first_token_time: Optional[float] = None
+    finish_time: Optional[float] = None
+
+
+# ═══════════════════════════════════════════════════════════════════════════ #
+#  BASE ENGINE  (shared model loading + sampling)                            #
+# ═══════════════════════════════════════════════════════════════════════════ #
+
+class BaseEngine:
+    def __init__(self, model_name: str):
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.dtype  = torch.float16 if self.device == "cuda" else torch.float32
+        print(f"  Loading {model_name} on {self.device} ({self.dtype})")
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        self.model = AutoModelForCausalLM.from_pretrained(
+            model_name, torch_dtype=self.dtype
+        ).to(self.device)
+        if self.tokenizer.pad_token is None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token
+            self.model.config.pad_token_id = self.model.config.eos_token_id
+        self.tokenizer.padding_side = "left"
+        self.model.eval()
+        print("  Model ready.\n")
+
+    def _sample(self, logits, temperature=0.8, top_k=50, top_p=0.95):
+        if temperature <= 0:
+            return logits.argmax(-1, keepdim=True)
+        logits = logits.clone() / temperature
+        if top_k > 0:
+            kth = torch.topk(logits, min(top_k, logits.size(-1))).values[..., -1, None]
+            logits = logits.masked_fill(logits < kth, float("-inf"))
+        if top_p < 1.0:
+            sl, si = torch.sort(logits, descending=True)
+            cum = sl.softmax(-1).cumsum(-1)
+            remove = torch.zeros_like(cum, dtype=torch.bool)
+            remove[..., 1:] = cum[..., :-1] >= top_p
+            logits.scatter_(-1, si, sl.masked_fill(remove, float("-inf")))
+        return torch.multinomial(logits.softmax(-1), num_samples=1)
+
+
+# ═══════════════════════════════════════════════════════════════════════════ #
+#  STATIC BATCH ENGINE                                                        #
+#  All requests padded to same length; every sequence runs max_new_tokens    #
+# ═══════════════════════════════════════════════════════════════════════════ #
+
+class StaticBatchEngine(BaseEngine):
+    """
+    Classic static batching:
+    - Pad all prompts to the same length
+    - Run prefill once for the whole batch
+    - Decode for exactly max_new_tokens steps (no early exit per sequence)
+    - Sequences that finish early waste GPU cycles until the last one finishes
+    """
+
+    def __init__(self, model_name: str):
+        super().__init__(model_name)
+
+    def _tokenize(self, prompts):
+        enc = self.tokenizer(
+            prompts, padding=True, truncation=True,
+            max_length=512, return_tensors="pt"
+        )
+        ids  = enc["input_ids"].to(self.device)
+        mask = enc["attention_mask"].to(self.device)
+        pos  = (mask.cumsum(-1) - 1).clamp(min=0)
+        return {"input_ids": ids, "attention_mask": mask, "position_ids": pos}
+
+    def _prefill(self, enc):
+        with torch.no_grad():
+            out = self.model(
+                input_ids=enc["input_ids"],
+                attention_mask=enc["attention_mask"],
+                position_ids=enc["position_ids"],
+                use_cache=True,
+            )
+        return out.logits[:, -1, :], out.past_key_values
+
+    def generate(self, requests: List[Request], temperature=0.8, top_k=50, top_p=0.95):
+        prompts        = [r.prompt for r in requests]
+        max_new_tokens = max(r.max_new_tokens for r in requests)
+        B              = len(requests)
+
+        t_start = time.time()
+        enc = self._tokenize(prompts)
+
+        prefill_t0   = time.time()
+        first_logits, past_kv = self._prefill(enc)
+        prefill_time = time.time() - prefill_t0
+
+        mask = enc["attention_mask"]
+        pos  = mask.sum(-1, keepdim=True)
+
+        generated   = [[] for _ in range(B)]
+        finished    = [False] * B
+        finish_step = [None]  * B
+        ttft        = [None]  * B
+        logits = first_logits
+
+        decode_t0 = time.time()
+        for step in range(max_new_tokens):
+            next_ids = self._sample(logits, temperature, top_k, top_p)
+
+            for i in range(B):
+                if not finished[i]:
+                    tid = next_ids[i, 0].item()
+                    generated[i].append(tid)
+                    if ttft[i] is None:
+                        ttft[i] = time.time() - t_start
+                    if tid == self.tokenizer.eos_token_id:
+                        finished[i] = True
+                        finish_step[i] = step
+
+            # Static batching intentionally does NOT stop early
+            # to demonstrate waste honestly
+
+            mask = torch.cat(
+                [mask, torch.ones(B, 1, dtype=torch.long, device=self.device)], dim=1
+            )
+            pos = pos + 1
+
+            with torch.no_grad():
+                out = self.model(
+                    input_ids=next_ids,
+                    attention_mask=mask,
+                    position_ids=pos,
+                    past_key_values=past_kv,
+                    use_cache=True,
+                )
+            logits  = out.logits[:, -1, :]
+            past_kv = out.past_key_values
+
+        decode_time = time.time() - decode_t0
+        total_time  = time.time() - t_start
+
+        wasted = sum(
+            (max_new_tokens - (finish_step[i] + 1))
+            for i in range(B) if finish_step[i] is not None
+        )
+        responses = [
+            self.tokenizer.decode(g, skip_special_tokens=True)
+            for g in generated
+        ]
+        metrics = {
+            "engine":         "Static Batch",
+            "batch_size":     B,
+            "max_new_tokens": max_new_tokens,
+            "prefill_time":   round(prefill_time, 4),
+            "decode_time":    round(decode_time, 4),
+            "total_time":     round(total_time, 4),
+            "throughput":     round(sum(len(g) for g in generated) / total_time, 2),
+            "avg_ttft":       round(sum(t for t in ttft if t) / B, 4),
+            "wasted_steps":   wasted,
+            "waste_pct":      round(100 * wasted / (max_new_tokens * B), 2),
+            "tok_per_sec":    round((max_new_tokens * B) / decode_time, 2),
+        }
+        return responses, metrics
+
+
+# ═══════════════════════════════════════════════════════════════════════════ #
+#  CONTINUOUS BATCH ENGINE                                                    #
+#  Iteration-level scheduling: add/remove sequences every decode step        #
+# ═══════════════════════════════════════════════════════════════════════════ #
+
+class ContinuousBatchEngine(BaseEngine):
+    """
+    Continuous (iteration-level) batching:
+    - Each decode step is a scheduling opportunity
+    - Finished sequences are evicted immediately; new ones join the batch
+    - No padding waste: the active batch is always doing useful work
+    - Reflects the core innovation in vLLM's scheduler
+    """
+
+    def __init__(self, model_name: str, max_batch_size: int = 8):
+        super().__init__(model_name)
+        self.max_batch_size = max_batch_size
+
+    def _tokenize_single(self, prompt: str) -> Sequence:
+        enc = self.tokenizer(
+            prompt, return_tensors="pt", truncation=True, max_length=512
+        )
+        ids  = enc["input_ids"].to(self.device)
+        mask = enc["attention_mask"].to(self.device)
+        pos  = (mask.cumsum(-1) - 1).clamp(min=0)
+        req  = Request(id=-1, prompt=prompt, max_new_tokens=0)
+        return Sequence(request=req, input_ids=ids,
+                        attention_mask=mask, position_ids=pos)
+
+    def _prefill_sequence(self, seq: Sequence) -> Sequence:
+        with torch.no_grad():
+            out = self.model(
+                input_ids=seq.input_ids,
+                attention_mask=seq.attention_mask,
+                position_ids=seq.position_ids,
+                use_cache=True,
+            )
+        seq.past_key_values = out.past_key_values
+        seq._last_logits    = out.logits[:, -1, :]
+        seq.prefilled       = True
+        return seq
+
+    def _decode_step_single(self, seq: Sequence, temperature, top_k, top_p) -> int:
+        next_id = self._sample(seq._last_logits, temperature, top_k, top_p)
+        tid     = next_id[0, 0].item()
+        seq.generated_ids.append(tid)
+        seq.attention_mask = torch.cat(
+            [seq.attention_mask,
+             torch.ones(1, 1, dtype=torch.long, device=self.device)], dim=1
+        )
+        new_pos = seq.attention_mask.sum(-1, keepdim=True) - 1
+        with torch.no_grad():
+            out = self.model(
+                input_ids=next_id,
+                attention_mask=seq.attention_mask,
+                position_ids=new_pos,
+                past_key_values=seq.past_key_values,
+                use_cache=True,
+            )
+        seq._last_logits    = out.logits[:, -1, :]
+        seq.past_key_values = out.past_key_values
+        return tid
+
+    def run(self, requests: List[Request], temperature=0.8, top_k=50, top_p=0.95):
+        waiting   = list(requests)
+        active    = []
+        completed = []
+        ttft_map  = {}
+        t_start   = time.time()
+        total_prefill_time = 0.0
+
+        while waiting or active:
+
+            # Admit new sequences up to max_batch_size
+            while waiting and len(active) < self.max_batch_size:
+                req = waiting.pop(0)
+                seq = self._tokenize_single(req.prompt)
+                seq.request = req
+                pf_t0 = time.time()
+                seq = self._prefill_sequence(seq)
+                total_prefill_time += time.time() - pf_t0
+                seq.first_token_time   = time.time() - t_start
+                ttft_map[req.id]       = seq.first_token_time
+                active.append(seq)
+
+            if not active:
+                break
+
+            # One decode step for every active sequence
+            still_active = []
+            for seq in active:
+                tid  = self._decode_step_single(seq, temperature, top_k, top_p)
+                done = (
+                    tid == self.tokenizer.eos_token_id or
+                    len(seq.generated_ids) >= seq.request.max_new_tokens
+                )
+                if done:
+                    seq.finished    = True
+                    seq.finish_time = time.time() - t_start
+                    completed.append(seq)
+                else:
+                    still_active.append(seq)
+            active = still_active
+
+        total_time   = time.time() - t_start
+        responses    = {
+            s.request.id: self.tokenizer.decode(s.generated_ids, skip_special_tokens=True)
+            for s in completed
+        }
+        total_tokens = sum(len(s.generated_ids) for s in completed)
+        avg_ttft     = sum(ttft_map.values()) / len(ttft_map) if ttft_map else 0
+
+        metrics = {
+            "engine":          "Continuous Batch",
+            "num_requests":    len(requests),
+            "max_batch_size":  self.max_batch_size,
+            "prefill_time":    round(total_prefill_time, 4),
+            "total_time":      round(total_time, 4),
+            "throughput":      round(total_tokens / total_time, 2),
+            "avg_ttft":        round(avg_ttft, 4),
+            "total_tokens":    total_tokens,
+            "tok_per_sec":     round(total_tokens / total_time, 2),
+            "wasted_steps":    0,
+            "waste_pct":       0.0,
+        }
+        return responses, metrics
+
+
+# ═══════════════════════════════════════════════════════════════════════════ #
+#  BENCHMARK RUNNER                                                           #
+# ═══════════════════════════════════════════════════════════════════════════ #
+
+def print_metrics(metrics: Dict):
+    print(f"\n  {'─'*50}")
+    print(f"  Engine          : {metrics['engine']}")
+    print(f"  Total time      : {metrics['total_time']:.3f}s")
+    print(f"  Avg TTFT        : {metrics['avg_ttft']:.4f}s")
+    print(f"  Throughput      : {metrics['throughput']:.1f} tok/s")
+    print(f"  Tok/sec (decode): {metrics['tok_per_sec']:.1f}")
+    print(f"  Wasted steps    : {metrics['wasted_steps']}")
+    print(f"  Waste %         : {metrics['waste_pct']:.1f}%")
+    print(f"  {'─'*50}")
+
+
+def run_benchmark(model_name: str, requests_data: List[Tuple[str, int]]):
+    requests = [
+        Request(id=i, prompt=p, max_new_tokens=m)
+        for i, (p, m) in enumerate(requests_data)
+    ]
+
+    print("\n" + "="*60)
+    print("  STATIC BATCH ENGINE")
+    print("="*60)
+    static_engine = StaticBatchEngine(model_name)
+    s_resp, s_metrics = static_engine.generate(requests)
+    for i, r in enumerate(s_resp):
+        print(f"  [{i+1:02d}] {r[:75].replace(chr(10),' ')}...")
+    print_metrics(s_metrics)
+
+    print("\n" + "="*60)
+    print("  CONTINUOUS BATCH ENGINE")
+    print("="*60)
+    cont_engine = ContinuousBatchEngine(model_name, max_batch_size=4)
+    c_resp, c_metrics = cont_engine.run(requests)
+    for i in range(len(requests)):
+        r = c_resp.get(i, "")
+        print(f"  [{i+1:02d}] {r[:75].replace(chr(10),' ')}...")
+    print_metrics(c_metrics)
+
+    print("\n" + "="*60)
+    print("  HEAD-TO-HEAD COMPARISON")
+    print("="*60)
+    print(f"  {'Metric':<25} {'Static Batch':>15} {'Continuous Batch':>18}")
+    print(f"  {'-'*58}")
+    rows = [
+        ("Total Time (s)",     f"{s_metrics['total_time']:.3f}",  f"{c_metrics['total_time']:.3f}"),
+        ("Avg TTFT (s)",       f"{s_metrics['avg_ttft']:.4f}",    f"{c_metrics['avg_ttft']:.4f}"),
+        ("Throughput (tok/s)", f"{s_metrics['throughput']:.1f}",  f"{c_metrics['throughput']:.1f}"),
+        ("Tok/sec (decode)",   f"{s_metrics['tok_per_sec']:.1f}", f"{c_metrics['tok_per_sec']:.1f}"),
+        ("Wasted Steps",       f"{s_metrics['wasted_steps']}",    f"{c_metrics['wasted_steps']}"),
+        ("Waste %",            f"{s_metrics['waste_pct']:.1f}%",  f"{c_metrics['waste_pct']:.1f}%"),
+    ]
+    for label, sv, cv in rows:
+        print(f"  {label:<25} {sv:>15} {cv:>18}")
+    print(f"  {'─'*58}")
+    speedup = s_metrics["total_time"] / c_metrics["total_time"]
+    print(f"\n  Speed-up (Continuous vs Static): {speedup:.2f}x")
+    print(f"  Waste eliminated by Continuous : {s_metrics['waste_pct']:.1f}% -> 0.0%")
+
+
+# ═══════════════════════════════════════════════════════════════════════════ #
+#  ENTRY POINT                                                                #
+# ═══════════════════════════════════════════════════════════════════════════ #
+
+if __name__ == "__main__":
+    REQUESTS1 = [
+        ("Translate to French: Hello world",         10),
+        ("Write about artificial intelligence",      60),
+        ("What is 2+2?",                              5),
+        ("Explain quantum computing briefly",        40),
+        ("Summarize the French Revolution",          50),
+        ("Convert 100 USD to EUR",                    8),
+        ("List prime numbers under 20",              12),
+        ("Describe photosynthesis in simple terms",  40),
+    ]
+
+    REQUESTS = [
+        ("Pack my box with five dozen",              10),
+        ("Capital of India is",                      50),
+        ("The Srinivasa Ramanujan number is" ,      100),
+        ("Translate to French: Hello world",         10),
+        ("Write about artificial intelligence",      60),
+        ("What is 2+2?",                              5),
+        ("Explain quantum computing briefly",        40),
+        ("Summarize the French Revolution",          50),
+
+    ]
+#run_benchmark(model_name="gpt2", requests_data=REQUESTS)
+run_benchmark(model_name="mistralai/Mistral-7B-Instruct-v0.3", requests_data=REQUESTS)
+
+

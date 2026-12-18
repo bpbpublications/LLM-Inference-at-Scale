@@ -1,0 +1,195 @@
+#!/usr/bin/env python
+# coding: utf-8
+
+# In[ ]:
+
+
+# This Python 3 environment comes with many helpful analytics libraries installed
+# It is defined by the kaggle/python Docker image: https://github.com/kaggle/docker-python
+# For example, here's several helpful packages to load
+
+import numpy as np # linear algebra
+import pandas as pd # data processing, CSV file I/O (e.g. pd.read_csv)
+
+# Input data files are available in the read-only "../input/" directory
+# For example, running this (by clicking run or pressing Shift+Enter) will list all files under the input directory
+
+import os
+for dirname, _, filenames in os.walk('/kaggle/input'):
+    for filename in filenames:
+        print(os.path.join(dirname, filename))
+
+# You can write up to 20GB to the current directory (/kaggle/working/) that gets preserved as output when you create a version using "Save & Run All" 
+# You can also write temporary files to /kaggle/temp/, but they won't be saved outside of the current session
+
+
+# In[4]:
+
+
+import torch
+import torch.nn.functional as F
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+# 1. Load the small GPT-2 model and tokenizer
+
+model_name = "mistralai/Mistral-7B-Instruct-v0.3"
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+model = AutoModelForCausalLM.from_pretrained(model_name)
+
+# Check if CUDA is available
+device = "cuda" if torch.cuda.is_available() else "cpu"
+model.to(device)
+
+
+# 2. Prepare our prompt
+prompt = "Pack my box with five dozen"
+inputs = tokenizer(prompt, return_tensors="pt").to(device)
+
+
+# 3. Get raw logits from the model for the very last token
+with torch.no_grad():
+    outputs = model(**inputs)
+    # Shape: [vocab_size]
+    next_token_logits = outputs.logits[0, -1, :] 
+
+# Helper function to print the top predictions
+def print_top_predictions(logits, title, top_n=5):
+    probs = F.softmax(logits, dim=-1)
+    top_probs, top_indices = torch.topk(probs, top_n)
+
+    print(f"--- {title} ---")
+    for i in range(top_n):
+        token_id = top_indices[i].item()
+        prob = top_probs[i].item() * 100
+        word = tokenizer.decode([token_id])
+        print(f"{repr(word):15}: {prob:>6.2f}%")
+    print()
+
+# =========================================================
+# Scenario 1: Standard Probabilities (Temperature = 1.0)
+# =========================================================
+print_top_predictions(next_token_logits, "1. Standard (Temp = 1.0)")
+
+# =========================================================
+# Scenario 2: Temperature Scaling
+# =========================================================
+temp_low = 0.5
+logits_low_temp = next_token_logits / temp_low
+print_top_predictions(logits_low_temp, f"2. Low Temperature (Temp = {temp_low})")
+
+# =========================================================
+# Scenario 3: Top-K Sampling
+# =========================================================
+k = 3
+logits_top_k = next_token_logits.clone()
+
+# Find the K-th highest value
+kth_value = torch.topk(logits_top_k, k).values[-1]
+
+# Mask everything lower than the K-th value to -infinity
+logits_top_k[logits_top_k < kth_value] = float('-inf')
+
+print_top_predictions(logits_top_k, f"3. Top-K Sampling (K = {k})")
+
+# =========================================================
+# Scenario 4: Top-P (Nucleus) Sampling
+# =========================================================
+p = 0.88  # We want the smallest set of words whose probabilities sum to 88%
+logits_top_p = next_token_logits.clone()
+
+# Sort logits descending
+sorted_logits, sorted_indices = torch.sort(logits_top_p, descending=True)
+
+# Calculate cumulative probabilities
+cumulative_probs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
+
+# Find tokens where cumulative probability exceeds P
+# (We shift the mask to ensure we keep the token that pushes us over the threshold)
+sorted_indices_to_remove = cumulative_probs > p
+sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
+sorted_indices_to_remove[..., 0] = 0
+
+# Set removed tokens to -infinity
+sorted_logits[sorted_indices_to_remove] = float('-inf')
+
+# Map the filtered logits back to their original vocabulary indices
+logits_top_p.scatter_(-1, sorted_indices, sorted_logits)
+
+print_top_predictions(logits_top_p, f"4. Top-P Sampling (P = {p})")
+
+
+
+# In[1]:
+
+
+import torch
+from transformers import AutoTokenizer, AutoModelForCausalLM
+
+# 1. Load the Tokenizer and the Model
+model_name = "mistralai/Mistral-7B-Instruct-v0.3"
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+model = AutoModelForCausalLM.from_pretrained(model_name)
+
+# 2. Define the input prompt
+prompt = "Pack my box with five dozen"
+inputs = tokenizer(prompt, return_tensors="pt")
+
+# 3. Create a helper function to generate and print text
+def generate_text(title, **generation_kwargs):
+    print(f"\n--- {title} ---")
+
+    # Generate output. We use max_new_tokens to control length and 
+    # pad_token_id to suppress a common warning.
+    outputs = model.generate(
+        inputs["input_ids"],
+        max_new_tokens=10,
+        pad_token_id=tokenizer.eos_token_id,
+        do_sample=True, # MUST be True to use temperature, top_k, or top_p
+        **generation_kwargs
+    )
+
+    # Decode and print the result
+    generated_text = tokenizer.decode(outputs[0], skip_special_tokens=True)
+    print(generated_text)
+
+# ==========================================
+# 4. Experimenting with different parameters
+# ==========================================
+
+# Example A: Low Temperature (More focused, deterministic, safe)
+# A low temperature sharpens the probability distribution, making the model confident.
+generate_text(
+    "Low Temperature (temp=0.3)", 
+    temperature=0.3
+)
+
+# Example B: High Temperature (More random, creative, potentially chaotic)
+# A high temperature flattens the distribution, giving unlikely words a higher chance.
+generate_text(
+    "High Temperature (temp=1.5)", 
+    temperature=1.5
+)
+
+# Example C: Top-K Sampling (k=50)
+# The model only considers the top 50 most likely next words at each step.
+generate_text(
+    "Top-K Sampling (top_k=50)", 
+    top_k=50
+)
+
+# Example D: Top-P (Nucleus) Sampling (p=0.9)
+# The model considers the smallest set of words whose cumulative probability is at least 90%.
+generate_text(
+    "Top-P / Nucleus Sampling (top_p=0.9)", 
+    top_p=0.9
+)
+
+# Example E: The "Goldilocks" Combination
+# Often, combining all three yields the most natural-sounding text.
+generate_text(
+    "Combined (temp=0.5, top_k=50, top_p=0.95)", 
+    temperature=0.5,
+    top_k=50,
+    top_p=0.95
+)
+

@@ -1,0 +1,47 @@
+
+⚡ ~ ps -ef 
+UID          PID    PPID  C STIME TTY          TIME CMD
+root           1       0  0 06:52 ?        00:00:00 /sbin/init --system --unit=studio-setup.se
+root          56       1  0 06:52 ?        00:00:00 sudo -u zeus -E journalctl --follow -o cat
+5002912+      68      56  0 06:52 ?        00:00:00 journalctl --follow -o cat -u studio-setup
+root         190       1  0 06:52 ?        00:00:00 /usr/lib/systemd/systemd-journald
+root         248       1  0 06:52 ?        00:00:00 /usr/lib/systemd/systemd-udevd
+systemd+     259       1  0 06:52 ?        00:00:00 /usr/lib/systemd/systemd-resolved
+message+     392       1  0 06:52 ?        00:00:00 @dbus-daemon --system --address=systemd: -
+5002912+     393       1  0 06:52 ?        00:00:00 /bin/bash -c /opt/lightning-server studio-
+5002912+     394     393  0 06:52 ?        00:00:00 /opt/lightning-server studio-setup
+5002912+     460     394  0 06:52 ?        00:00:00 [start-ssh.sh] <defunct>
+root         494       1  0 06:52 ?        00:00:00 sshd: /usr/sbin/sshd -D [listener] 0 of 10
+5002912+     762       1  0 06:52 ?        00:00:02 /opt/jupyter/envs/main/bin/python3.10 /opt
+5002912+     763       1  0 06:52 ?        00:00:00 /bin/bash /commands/detached_commands/star
+5002912+     764     394  0 06:52 ?        00:00:00 journalctl -o short -f -u jupyterlab.servi
+5002912+     765     394  0 06:52 ?        00:00:00 journalctl -o short -f -u vscode.service
+root         767       1  0 06:52 ?        00:00:00 /usr/bin/containerd
+5002912+     770     763  0 06:52 ?        00:00:00 /usr/lib/code-server/lib/node /usr/lib/cod
+root         802       1  0 06:52 ?        00:00:00 /usr/bin/dockerd
+5002912+     910     770  1 06:52 ?        00:00:05 /usr/lib/code-server/lib/node /usr/lib/cod
+root        1014       1  0 06:52 ?        00:00:00 /usr/bin/oomd --interval 1 --config /etc/o
+5002912+    1174     910  4 06:53 ?        00:00:20 /usr/lib/code-server/lib/node --dns-result
+5002912+    1224     910  6 06:53 ?        00:00:31 /usr/lib/code-server/lib/node /usr/lib/cod
+5002912+    1328     910  0 06:53 ?        00:00:01 /usr/lib/code-server/lib/node /usr/lib/cod
+5002912+    1347    1328  0 06:53 pts/0    00:00:00 /settings/zsh -x d9ffa0bd-508d-4a6b-b694-e
+5002912+    1409       1  0 06:53 ?        00:00:00 Ssettings/zsh -S d9ffa0bd-508d-4a6b-b694-e
+5002912+    1411    1409  0 06:53 pts/1    00:00:00 /usr/bin/zsh
+5002912+    2235    1174  5 06:53 ?        00:00:22 /usr/lib/code-server/lib/node --max-old-sp
+root        2243     494  0 06:53 ?        00:00:00 sshd: zeus [priv]
+root        2244     494  0 06:53 ?        00:00:00 sshd: zeus [priv]
+5002912+    2251    2243  0 06:53 ?        00:00:00 sshd: zeus@notty
+5002912+    2252    2244  0 06:53 ?        00:00:00 sshd: zeus@notty
+5002912+    3417    1328  0 06:53 pts/4    00:00:00 /usr/bin/zsh -i
+root        4561       1  4 06:53 ?        00:00:17 /opt/lightning-server start
+5002912+    4596    1174  0 06:53 ?        00:00:01 /home/zeus/miniconda3/envs/cloudspace/bin/
+5002912+   11917    1174  3 06:55 ?        00:00:10 /home/zeus/miniconda3/envs/cloudspace/bin/
+5002912+   13066   11917  4 06:56 ?        00:00:14 python -m sglang.launch_server --model-pat
+5002912+   13821   13066  0 06:56 ?        00:00:00 /home/zeus/miniconda3/envs/cloudspace/bin/
+5002912+   13822   13066 99 06:56 ?        00:05:08 sglang::scheduler
+5002912+   13823   13066  3 06:56 ?        00:00:10 sglang::detokenizer
+5002912+   20496   11917 10 06:59 ?        00:00:12 python -m sglang.launch_server --model-pat
+5002912+   21244   20496  0 06:59 ?        00:00:00 /home/zeus/miniconda3/envs/cloudspace/bin/
+5002912+   21245   20496 98 06:59 ?        00:01:48 sglang::scheduler
+5002912+   21246   20496  8 06:59 ?        00:00:09 sglang::detokenizer
+5002912+   27339    1411  0 07:01 pts/1    00:00:00 ps -ef

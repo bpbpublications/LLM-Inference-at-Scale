@@ -1,0 +1,114 @@
+import torch
+
+# ─────────────────────────────────────────────────────────────────
+# Core Quantization Helpers
+# ─────────────────────────────────────────────────────────────────
+
+def simulate_fp8_e4m3(x: torch.Tensor, scale: float) -> torch.Tensor:
+    """Simulate FP8 E4M3 quantization. Uses native fp8 if PyTorch >= 2.1,
+    otherwise approximates with 3-bit mantissa rounding."""
+    scaled = x / scale
+    clamped = torch.clamp(scaled, -448.0, 448.0)
+    if hasattr(torch, "float8_e4m3fn"):
+        quantized = clamped.to(torch.float8_e4m3fn).to(torch.float32)
+    else:
+        quantized = torch.round(clamped * 8.0) / 8.0  # approx 3-bit mantissa
+    return quantized * scale
+
+
+def quantize_int8_per_token(x: torch.Tensor):
+    """Per-token INT8 quantization. Each token row gets its own scale."""
+    scale = x.abs().amax(dim=-1, keepdim=True).clamp(min=1e-8) / 127.0
+    x_int8 = torch.clamp(torch.round(x / scale), -128, 127).to(torch.int8)
+    return x_int8, scale
+
+
+def dequantize_int8(x_int8: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    """Dequantize INT8 back to float32."""
+    return x_int8.to(torch.float32) * scale.to(torch.float32)
+
+
+# ─────────────────────────────────────────────────────────────────
+# INT4 Simulation (pack two int4 values into one int8)
+# ─────────────────────────────────────────────────────────────────
+
+def quantize_int4_per_token(x: torch.Tensor):
+    """Simulate INT4 quantization (range: -8 to 7) per token."""
+    scale = x.abs().amax(dim=-1, keepdim=True).clamp(min=1e-8) / 7.0
+    x_int4 = torch.clamp(torch.round(x / scale), -8, 7).to(torch.int8)  # stored as int8
+    return x_int4, scale
+
+
+def dequantize_int4(x_int4: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    return x_int4.to(torch.float32) * scale.to(torch.float32)
+
+
+# ─────────────────────────────────────────────────────────────────
+# Memory Footprint Calculator
+# ─────────────────────────────────────────────────────────────────
+
+def kv_cache_memory_gb(batch: int, seq: int, num_layers: int,
+                        num_heads: int, head_dim: int, dtype_bytes: float) -> float:
+    """
+    KV cache = 2 (K+V) * layers * batch * seq * heads * head_dim * bytes_per_element
+    """
+    elements = 2 * num_layers * batch * seq * num_heads * head_dim
+    return (elements * dtype_bytes) / (1024 ** 3)
+
+
+# ─────────────────────────────────────────────────────────────────
+# Demo Run
+# ─────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    torch.manual_seed(42)
+
+    # Simulate a KV activation tensor: (batch=2, seq=8, heads=4, head_dim=64)
+    kv = torch.randn(2, 8, 4, 64)
+    flat = kv.view(-1, 64)  # flatten to (tokens, head_dim)
+
+    # ── FP8 ──────────────────────────────────────────────────────
+    fp8_scale = kv.abs().max().item()
+    kv_fp8 = simulate_fp8_e4m3(kv, fp8_scale)
+    fp8_err = (kv - kv_fp8).abs().mean().item()
+
+    # ── INT8 ─────────────────────────────────────────────────────
+    x_int8, int8_scale = quantize_int8_per_token(flat)
+    kv_int8_deq = dequantize_int8(x_int8, int8_scale).view_as(kv)
+    int8_err = (kv - kv_int8_deq).abs().mean().item()
+
+    # ── INT4 ─────────────────────────────────────────────────────
+    x_int4, int4_scale = quantize_int4_per_token(flat)
+    kv_int4_deq = dequantize_int4(x_int4, int4_scale).view_as(kv)
+    int4_err = (kv - kv_int4_deq).abs().mean().item()
+
+    # ── Results ───────────────────────────────────────────────────
+    print(f"Tensor shape : {list(kv.shape)}  |  {kv.numel()} elements")
+    print(f"FP8  native  : {'yes' if hasattr(torch, 'float8_e4m3fn') else 'no (approximated)'}")
+    print()
+    print(f"{'Format':<8} {'Mean Abs Error':>18} {'Bytes/elem':>12}")
+    print("-" * 42)
+    print(f"{'fp16':<8} {'—':>18} {'2':>12}")
+    print(f"{'fp8':<8} {fp8_err:>18.6f} {'1':>12}")
+    print(f"{'int8':<8} {int8_err:>18.6f} {'1':>12}")
+    print(f"{'int4':<8} {int4_err:>18.6f} {'0.5':>12}")
+
+    # ── KV Cache Memory for Llama-3.1-70B ────────────────────────
+    # Llama-3.1-70B: 80 layers, 64 KV heads, head_dim=128
+    print("\n── KV Cache Memory: Llama-3.1-70B (80L, 8 KV-heads, dim=128) ──")
+    print(f"{'SeqLen':<10} {'fp16':>10} {'fp8':>10} {'int8':>10} {'int4':>10}")
+    print("-" * 52)
+    for seq in [2048, 8192, 32768, 65536, 131072]:
+        row = []
+        for bpw in [2, 1, 1, 0.5]:
+            gb = kv_cache_memory_gb(
+                batch=1, seq=seq, num_layers=80,
+                num_heads=8, head_dim=128, dtype_bytes=bpw
+            )
+            row.append(f"{gb:.2f}G")
+        print(f"{seq:<10,} {row[0]:>10} {row[1]:>10} {row[2]:>10} {row[3]:>10}")
+
+    # ── Assertions ────────────────────────────────────────────────
+    assert x_int8.dtype == torch.int8
+    assert kv_fp8.dtype == torch.float32
+    print("\nAll assertions passed ✓")

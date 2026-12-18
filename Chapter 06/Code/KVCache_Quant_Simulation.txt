@@ -1,0 +1,73 @@
+import numpy as np
+
+# ─────────────────────────────────────────────
+# Step 1: Simulate FP32 Key/Value tensors
+#         Shape: (seq_len, num_heads, head_dim)
+# ─────────────────────────────────────────────
+np.random.seed(42)
+seq_len, num_heads, head_dim = 10, 4, 8
+
+K = np.random.randn(seq_len, num_heads, head_dim).astype(np.float32)
+V = np.random.randn(seq_len, num_heads, head_dim).astype(np.float32)
+
+print(f"Original K dtype : {K.dtype}  | Memory: {K.nbytes} bytes")
+
+
+# ─────────────────────────────────────────────
+# Step 2: Quantize to INT8
+# ─────────────────────────────────────────────
+def quantize_int8(tensor: np.ndarray):
+    """Symmetric INT8 quantization."""
+    scale = np.max(np.abs(tensor)) / 127.0          # compute scale factor
+    quantized = np.round(tensor / scale).astype(np.int8)  # map to [-127, 127]
+    return quantized, scale
+
+K_q, K_scale = quantize_int8(K)
+V_q, V_scale = quantize_int8(V)
+
+print(f"Quantized K dtype: {K_q.dtype} | Memory: {K_q.nbytes} bytes")
+print(f"Memory reduction : {K.nbytes / K_q.nbytes:.1f}×")
+
+
+# ─────────────────────────────────────────────
+# Step 3: Store in KV Cache (compressed)
+# ─────────────────────────────────────────────
+kv_cache = {
+    "K_quantized": K_q,
+    "V_quantized": V_q,
+    "K_scale": K_scale,
+    "V_scale": V_scale,
+}
+
+
+# ─────────────────────────────────────────────
+# Step 4: Dequantize on retrieval
+# ─────────────────────────────────────────────
+def dequantize(quantized: np.ndarray, scale: float) -> np.ndarray:
+    """Reconstruct approximate float tensor."""
+    return quantized.astype(np.float32) * scale
+
+K_reconstructed = dequantize(kv_cache["K_quantized"], kv_cache["K_scale"])
+V_reconstructed = dequantize(kv_cache["V_quantized"], kv_cache["V_scale"])
+
+
+# ─────────────────────────────────────────────
+# Step 5: Measure reconstruction error
+# ─────────────────────────────────────────────
+error = np.mean(np.abs(K - K_reconstructed))
+print(f"\nMean Absolute Error (K): {error:.6f}")
+print(f"Max error             : {np.max(np.abs(K - K_reconstructed)):.6f}")
+
+# ─────────────────────────────────────────────
+# Step 6: Simulated attention score (Q @ K^T)
+# ─────────────────────────────────────────────
+Q = np.random.randn(1, num_heads, head_dim).astype(np.float32)
+
+# Attention with full precision K
+scores_fp32 = np.einsum("bhd,shd->bhs", Q, K)
+
+# Attention with quantized (dequantized) K  
+scores_quant = np.einsum("bhd,shd->bhs", Q, K_reconstructed)
+
+attn_error = np.mean(np.abs(scores_fp32 - scores_quant))
+print(f"Attention score error: {attn_error:.6f}")

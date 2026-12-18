@@ -1,0 +1,58 @@
+# gateway/metrics.py
+from prometheus_client import Counter, Histogram, Gauge, CollectorRegistry, push_to_gateway
+
+REGISTRY = CollectorRegistry()
+
+REQUEST_TOTAL = Counter(
+    "gateway_requests_total",
+    "Total requests received by the gateway",
+    ["tenant_id", "backend_id", "status"],
+    registry=REGISTRY,
+)
+
+TOKEN_USAGE = Counter(
+    "gateway_tokens_total",
+    "Total tokens processed by the gateway",
+    ["tenant_id", "backend_id", "token_type"],  # token_type: input, output
+    registry=REGISTRY,
+)
+
+REQUEST_LATENCY = Histogram(
+    "gateway_request_duration_seconds",
+    "End-to-end request latency in seconds",
+    ["tenant_id", "backend_id"],
+    buckets=[0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0],
+    registry=REGISTRY,
+)
+
+BACKEND_ACTIVE_LOAD = Gauge(
+    "gateway_backend_active_tokens",
+    "Current in-flight token load per backend",
+    ["backend_id"],
+    registry=REGISTRY,
+)
+
+CIRCUIT_BREAKER_STATE = Gauge(
+    "gateway_circuit_breaker_state",
+    "Circuit breaker state per backend (0=closed, 1=open, 2=half-open)",
+    ["backend_id"],
+    registry=REGISTRY,
+)
+
+def record_request(tenant_id: str, backend_id: str, status: str):
+    REQUEST_TOTAL.labels(
+        tenant_id=tenant_id, backend_id=backend_id, status=status
+    ).inc()
+
+def record_tokens(tenant_id: str, backend_id: str, input_tokens: int, output_tokens: int):
+    TOKEN_USAGE.labels(
+        tenant_id=tenant_id, backend_id=backend_id, token_type="input"
+    ).inc(input_tokens)
+    TOKEN_USAGE.labels(
+        tenant_id=tenant_id, backend_id=backend_id, token_type="output"
+    ).inc(output_tokens)
+
+def record_latency(tenant_id: str, backend_id: str, duration_seconds: float):
+    REQUEST_LATENCY.labels(
+        tenant_id=tenant_id, backend_id=backend_id
+    ).observe(duration_seconds)

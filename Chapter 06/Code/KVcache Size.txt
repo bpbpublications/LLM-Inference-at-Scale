@@ -1,0 +1,85 @@
+import plotly.graph_objects as go
+import plotly.express as px
+import plotly.io as pio
+import numpy as np
+import json
+
+# ── Chart 1: KV Cache Memory vs Sequence Length (multi-precision) ─────────────
+seq_lens = [2048, 8192, 32768, 65536, 131072]
+precision_bytes = {"FP16": 2.0, "FP8": 1.0, "INT8": 1.0, "INT4": 0.5}
+
+# Llama-3.1-8B: 32 layers, 8 KV heads, 128 head_dim
+def kv_gb(T, bpe):
+    return 2 * 32 * 8 * 128 * T * bpe / (1024**3)
+
+fig1 = go.Figure()
+for prec, bpe in precision_bytes.items():
+    y = [kv_gb(T, bpe) for T in seq_lens]
+    fig1.add_trace(go.Scatter(
+        x=[f"{T//1024}K" for T in seq_lens],
+        y=y,
+        mode="lines+markers",
+        name=prec,
+        line=dict(width=3),
+        marker=dict(size=9),
+    ))
+
+fig1.update_layout(
+    title={"text": "KV Cache Grows Fast — Quantization Saves Memory<br><span style='font-size:16px;font-weight:normal'>Llama-3.1-8B | Batch=1 | Per-Precision Comparison</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.05, xanchor='center', x=0.5),
+)
+fig1.update_xaxes(title_text="Seq Length")
+fig1.update_yaxes(title_text="KV Cache (GB)")
+fig1.write_image("kv_memory_vs_seqlen.png")
+with open("kv_memory_vs_seqlen.png.meta.json", "w") as f:
+    json.dump({"caption": "KV Cache Memory by Precision — Llama-3.1-8B", "description": "Line chart comparing KV cache memory usage across FP16, FP8, INT8, INT4 for Llama-3.1-8B as sequence length increases from 2K to 128K tokens"}, f)
+
+# ── Chart 2: Max Batch Size Increase via Quantization ─────────────────────────
+# 80GB A100, Llama-3.1-8B weights ~16GB, remaining ~64GB for KV
+seq_labels = ["4K", "16K", "32K", "64K"]
+seq_vals   = [4096, 16384, 32768, 65536]
+remaining_gb = 64.0
+
+precisions = ["FP16", "FP8", "INT4"]
+prec_bpe   = {"FP16": 2.0, "FP8": 1.0, "INT4": 0.5}
+
+fig2 = go.Figure()
+for prec in precisions:
+    bpe = prec_bpe[prec]
+    max_bs = [max(int(remaining_gb / kv_gb(T, bpe)), 0) for T in seq_vals]
+    fig2.add_trace(go.Bar(name=prec, x=seq_labels, y=max_bs))
+
+fig2.update_layout(
+    barmode="group",
+    title={"text": "More Precision → Fewer Batches<br><span style='font-size:16px;font-weight:normal'>A100-80GB | Llama-3.1-8B | After Weights Loaded</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.05, xanchor='center', x=0.5),
+)
+fig2.update_xaxes(title_text="Seq Length")
+fig2.update_yaxes(title_text="Max Batch Size")
+fig2.write_image("max_batch_size.png")
+with open("max_batch_size.png.meta.json", "w") as f:
+    json.dump({"caption": "Max Batch Size Across Quantization Formats", "description": "Grouped bar chart showing how FP16, FP8, and INT4 KV cache quantization affects the maximum batch size on an A100 80GB GPU with Llama-3.1-8B"}, f)
+
+# ── Chart 3: Quantization Error by Granularity ────────────────────────────────
+methods = ["Per-Tensor\nINT8", "Per-Token\nINT8", "Per-Channel\nINT8", "Per-Group\nINT8\n(g=64)"]
+key_psnr   = [9.8, 19.5, 31.4, 34.8]
+value_psnr = [8.2, 37.2, 24.1, 39.0]
+
+fig3 = go.Figure()
+fig3.add_trace(go.Bar(name="Keys",   x=methods, y=key_psnr,   text=[f"{v} dB" for v in key_psnr],   textposition="outside"))
+fig3.add_trace(go.Bar(name="Values", x=methods, y=value_psnr, text=[f"{v} dB" for v in value_psnr], textposition="outside"))
+
+fig3.update_layout(
+    barmode="group",
+    title={"text": "Granularity Matters — PSNR by Quantization Method<br><span style='font-size:16px;font-weight:normal'>Higher PSNR = Less Error | Keys vs Values</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.05, xanchor='center', x=0.5),
+)
+fig3.update_xaxes(title_text="Quantization Method")
+fig3.update_yaxes(title_text="PSNR (dB)")
+fig3.update_traces(cliponaxis=False)
+fig3.write_image("quantization_granularity_psnr.png")
+with open("quantization_granularity_psnr.png.meta.json", "w") as f:
+    json.dump({"caption": "Quantization Granularity vs PSNR for KV Cache", "description": "Grouped bar chart comparing PSNR (signal quality) for different quantization granularities applied to attention keys and values"}, f)
+
+print("Charts 1-3 done")
+

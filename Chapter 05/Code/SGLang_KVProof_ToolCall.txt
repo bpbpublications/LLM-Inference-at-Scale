@@ -1,0 +1,160 @@
+from sglang import assistant_begin, assistant_end
+from sglang import assistant, function, gen, system, user
+from sglang import image
+from sglang import RuntimeEndpoint
+from sglang.lang.api import set_default_backend
+from sglang.srt.utils import load_image
+from sglang.test.doc_patch import launch_server_cmd
+from sglang.utils import print_highlight, terminate_process, wait_for_server
+
+server_process, port = launch_server_cmd(
+    "python -m sglang.launch_server --model-path Qwen/Qwen2.5-7B-Instruct --host 0.0.0.0 --log-level warning"
+)
+
+wait_for_server(f"http://localhost:{port}", process=server_process)
+print(f"Server started on http://localhost:{port}")
+
+set_default_backend(RuntimeEndpoint(f"http://localhost:{port}"))
+
+import sglang as sgl
+import math
+import datetime
+import re
+import time
+
+# ── Tool implementations ──────────────────────────────────────────────────────
+def calculator(expression: str) -> str:
+    try:
+        if re.fullmatch(r"[\d\s\+\-\*\/\.\(\)\%\^]+", expression):
+            result = eval(expression, {"__builtins__": {}}, {"sqrt": math.sqrt, "pi": math.pi})
+            return str(result)
+        return "Error: Invalid expression"
+    except Exception as e:
+        return f"Error: {e}"
+
+def get_date(args: str = "") -> str:
+    return datetime.datetime.now().strftime("%A, %B %d, %Y")
+
+def word_count(text: str) -> str:
+    count = len(text.strip().split())
+    return f"{count} words"
+
+TOOLS = {"calculator": calculator, "get_date": get_date, "word_count": word_count}
+
+TOOLS_DESCRIPTION = """
+You have access to these tools. Call them EXACTLY as shown:
+  - TOOL: calculator(2 + 2 * 10)      → evaluates a math expression
+  - TOOL: get_date()                   → returns today's date
+  - TOOL: word_count(some text here)   → counts words in the text
+When done, respond with exactly: DONE
+"""
+
+def execute_tool(action: str) -> str:
+    match = re.match(r"TOOL:\s*(\w+)\(([^)]*)\)", action)
+    if not match:
+        return "Error: Could not parse tool call."
+    name, args = match.group(1), match.group(2).strip()
+    if name not in TOOLS:
+        return f"Error: Unknown tool '{name}'"
+    return TOOLS[name](args)
+
+# ── KV Cache proof: instrument every gen() call ──────────────────────────────
+kv_proof_log = []   # Collected across all turns for a query
+
+@sgl.function
+def tool_use_agent(s, user_query, tools):
+    s += sgl.system(f"You are an agent with access to tools.\n{tools}")
+    s += sgl.user(user_query)
+
+    for turn in range(5):
+        # ── Measure prefill time for action gen ──
+        t0 = time.perf_counter()
+        s += sgl.assistant(sgl.gen("action", max_tokens=64,
+                                   regex=r'(TOOL: \w+\([^)]*\)|DONE)'))
+        action_ms = (time.perf_counter() - t0) * 1000
+
+        meta = s.get_meta_info("action")
+        kv_proof_log.append({
+            "turn":        turn + 1,
+            "gen":         "action",
+            "action":      s["action"],
+            "cached_tok":  meta.get("cached_tokens", 0),
+            "new_tok":     meta.get("prompt_tokens", 0) - meta.get("cached_tokens", 0),
+            "output_tok":  meta.get("completion_tokens", 0),
+            "prefill_ms":  round(action_ms, 1),
+        })
+
+        action = s["action"]
+        if action.startswith("DONE"):
+            break
+
+        tool_result = execute_tool(action)
+        s += sgl.user(f"Tool result: {tool_result}")
+
+    # ── Measure prefill time for final answer gen ──
+    t0 = time.perf_counter()
+    s += sgl.assistant(sgl.gen("final_answer", max_tokens=128))
+    final_ms = (time.perf_counter() - t0) * 1000
+
+    meta = s.get_meta_info("final_answer")
+    kv_proof_log.append({
+        "turn":        "final",
+        "gen":         "final_answer",
+        "action":      "(final answer)",
+        "cached_tok":  meta.get("cached_tokens", 0),
+        "new_tok":     meta.get("prompt_tokens", 0) - meta.get("cached_tokens", 0),
+        "output_tok":  meta.get("completion_tokens", 0),
+        "prefill_ms":  round(final_ms, 1),
+    })
+
+# ── Run & display ─────────────────────────────────────────────────────────────
+def run_and_display(query: str):
+    global kv_proof_log
+    kv_proof_log = []
+
+    state = tool_use_agent.run(user_query=query, tools=TOOLS_DESCRIPTION)
+
+    print(f"\n{'='*70}")
+    print(f"Query       : {query}")
+    print(f"Final Answer: {state['final_answer']}")
+
+    # ── KV Cache proof table ──────────────────────────────────────────────────
+    print(f"\n── KV Cache Accumulation Proof ──")
+    print(f"{'Turn':<6} {'Gen':<14} {'Action':<30} {'cached_tok':>11} {'new_tok':>9} {'out_tok':>8} {'prefill_ms':>11}")
+    print("-" * 95)
+    for row in kv_proof_log:
+        print(f"  {str(row['turn']):<4} {row['gen']:<14} {str(row['action'])[:28]:<30} "
+              f"{row['cached_tok']:>11} {row['new_tok']:>9} {row['output_tok']:>8} {row['prefill_ms']:>10.1f}ms")
+
+    # ── Automated assertions ──────────────────────────────────────────────────
+    print("\n── Verification ──")
+    cached_values = [r["cached_tok"] for r in kv_proof_log]
+    is_monotonic = all(a <= b for a, b in zip(cached_values, cached_values[1:]))
+    print(f"  cached_tokens sequence : {cached_values}")
+    print(f"  ✅ Monotonically increasing?" if is_monotonic else "  ❌ NOT monotonically increasing")
+
+    action_rows = [r for r in kv_proof_log if r["gen"] == "action"]
+    if len(action_rows) > 1:
+        first_prefill = action_rows[0]["prefill_ms"]
+        later_avg     = sum(r["prefill_ms"] for r in action_rows[1:]) / len(action_rows[1:])
+        print(f"  Turn-1 prefill         : {first_prefill:.1f}ms  (cold — full context prefilled)")
+        print(f"  Later turns avg prefill: {later_avg:.1f}ms  (warm — only new tokens prefilled)")
+        if later_avg < first_prefill:
+            print(f"  ✅ Later prefill is faster → KV cache reuse confirmed")
+        else:
+            print(f"  ⚠️  Latencies similar (may need longer prompts to see difference)")
+
+    print("\n── Full Conversation ──")
+    print(state.text())
+
+
+
+queries = [
+    "What is 128 * 37 + 56?",
+    "What day is today?",
+    "How many words are in: The quick brown fox jumps over the lazy dog",
+]
+
+for q in queries:
+    run_and_display(q)
+

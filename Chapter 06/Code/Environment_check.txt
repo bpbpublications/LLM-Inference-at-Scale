@@ -1,0 +1,29 @@
+import torch
+
+def get_recommended_kv_dtype() -> str:
+    if not torch.cuda.is_available():
+        return "fp16"
+    props = torch.cuda.get_device_properties(0)
+    major, minor = props.major, props.minor
+    if major >= 10:
+        return "nvfp4"          # Blackwell
+    if major == 9 or (major == 8 and minor >= 9):
+        return "fp8_e4m3"       # Hopper / Ada
+    if major >= 7:
+        return "int8"           # Ampere / Turing
+    return "fp16"               # Fallback
+
+def check_format_support():
+    dtype_map = {
+        "fp16":      True,
+        "bf16":      torch.cuda.is_bf16_supported(),
+        "fp8_e4m3":  hasattr(torch, "float8_e4m3fn"),
+        "int8":      True,
+    }
+    for name, supported in dtype_map.items():
+        status = "supported" if supported else "emulated"
+        print(f"{name:12} : {status}")
+
+
+check_format_support()
+get_recommended_kv_dtype()

@@ -1,0 +1,62 @@
+import requests
+import time
+from prometheus_client.parser import text_string_to_metric_families
+def fetch_vllm_metrics(url="http://localhost:8000/metrics"):
+    try:
+        # 1. Fetch the raw metrics from the vLLM server
+        response = requests.get(url, timeout=5)
+        response.raise_for_status()
+        metrics_data = response.text
+        parsed_metrics = {}
+        # 2. Parse the Prometheus text format into Python objects
+        for family in text_string_to_metric_families(metrics_data):
+            for sample in family.samples:
+                parsed_metrics[sample.name] = sample.value
+        return parsed_metrics
+    except Exception as e:
+        print(f"Error fetching metrics: {e}")
+        return None
+def display_dashboard(metrics):
+    if not metrics:
+        return
+    print("\n--- vLLM Real-Time Metrics ---")
+   
+    # Key System Metrics
+    # Note: Prometheus replaces ':' with '_' in some parsers,
+    # but text_string_to_metric_families usually preserves the name.
+    #vllm:prefix_cache_queries (Counter) - Number of prefix cache queries.
+    #vllm:prefix_cache_hits (Counter) - Number of prefix cache hits.
+   
+    # GPU & Memory
+    gpu_cache = metrics.get('vllm:gpu_cache_usage_perc', 0) * 100
+    cpu_cache = metrics.get('vllm:cpu_cache_usage_perc', 0) * 100
+   
+    # Traffic Stats
+    running = metrics.get('vllm:num_requests_running', 0)
+    waiting = metrics.get('vllm:num_requests_waiting', 0)
+    swapped = metrics.get('vllm:num_requests_swapped', 0)
+    # Prefix Cache
+   
+    prefix_cache_queries = metrics.get('vllm:prefix_cache_queries', 0)
+    prefix_cache_hits  = metrics.get('vllm:prefix_cache_hits', 0)
+   
+    # Throughput
+    prompt_tokens = metrics.get('vllm:prompt_tokens_total', 0)
+    gen_tokens = metrics.get('vllm:generation_tokens_total', 0)
+    print(f"Status:  [Running: {running}] [Waiting: {waiting}] [Swapped: {swapped}]")
+    print(f"KV Cache: [GPU: {gpu_cache:.2f}%] [CPU: {cpu_cache:.2f}%]")
+    print(f"Tokens:   [Prompt: {int(prompt_tokens)}] [Generated: {int(gen_tokens)}]")
+    print(f"Prefix Cache Queries: {int(prefix_cache_queries)} ,  prefix_cache_hits: {int( prefix_cache_hits)}]")
+   
+    print("------------------------------")
+if __name__ == "__main__":
+    VLLM_URL = "http://localhost:8000/metrics"
+   
+    print(f"Starting metric capture from {VLLM_URL}...")
+    try:
+        while True:
+            data = fetch_vllm_metrics(VLLM_URL)
+            display_dashboard(data)
+            time.sleep(5)  # Refresh every 5 seconds
+    except KeyboardInterrupt:
+        print("\nStopping capture.")

@@ -1,0 +1,74 @@
+# gateway/main.py
+import asyncio
+import time
+import uuid
+import httpx
+from fastapi import FastAPI, Request, HTTPException, Header
+from fastapi.responses import JSONResponse
+from contextlib import asynccontextmanager
+from typing import Optional
+
+from gateway.router import BackendRouter
+from gateway.rate_limiter import TokenBudgetLimiter
+from gateway.circuit_breaker import CircuitBreakerRegistry
+from gateway.tracer import RequestTracer
+
+app = FastAPI(title="AI Gateway", version="1.0.0")
+router = BackendRouter()
+limiter = TokenBudgetLimiter()
+breakers = CircuitBreakerRegistry()
+tracer = RequestTracer()
+
+@app.post("/v1/chat/completions")
+async def chat_completions(
+    request: Request,
+    x_tenant_id: Optional[str] = Header(None),
+    x_api_key: Optional[str] = Header(None),
+):
+    tenant_id = x_tenant_id or "default"
+    request_id = str(uuid.uuid4())
+    start_time = time.monotonic()
+
+    # Step 1: Authenticate tenant
+    if not await authenticate(tenant_id, x_api_key):
+        raise HTTPException(status_code=401, detail="Invalid API key")
+
+    # Step 2: Parse body
+    body = await request.json()
+    estimated_tokens = estimate_prompt_tokens(body)
+
+    # Step 3: Check token budget
+    allowed, reason = await limiter.check_and_reserve(tenant_id, estimated_tokens)
+    if not allowed:
+        raise HTTPException(status_code=429, detail=f"Token budget exceeded: {reason}")
+
+    # Step 4: Select backend using load-aware routing
+    backend = await router.select_backend(tenant_id, estimated_tokens)
+    if backend is None:
+        raise HTTPException(status_code=503, detail="No healthy backends available")
+
+    # Step 5: Forward with circuit breaker
+    span = tracer.start_span(request_id, tenant_id, backend.id)
+    try:
+        response = await breakers.call(backend, body)
+        actual_tokens = response.get("usage", {}).get("total_tokens", estimated_tokens)
+        await limiter.settle(tenant_id, estimated_tokens, actual_tokens)
+        tracer.finish_span(span, success=True, tokens=actual_tokens)
+        return JSONResponse(content=response)
+    except Exception as exc:
+        tracer.finish_span(span, success=False, error=str(exc))
+        raise HTTPException(status_code=502, detail=f"Backend error: {str(exc)}")
+
+async def authenticate(tenant_id: str, api_key: str) -> bool:
+    # Replace with real auth lookup (database, secrets manager, etc.)
+    known_keys = {
+        "tenant-alpha": "key-alpha-secret",
+        "tenant-beta": "key-beta-secret",
+    }
+    return known_keys.get(tenant_id) == api_key
+
+def estimate_prompt_tokens(body: dict) -> int:
+    messages = body.get("messages", [])
+    total_chars = sum(len(m.get("content", "")) for m in messages)
+    return max(1, total_chars // 4)
+

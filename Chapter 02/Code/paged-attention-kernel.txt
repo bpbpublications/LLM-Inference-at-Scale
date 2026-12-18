@@ -1,0 +1,185 @@
+#!/usr/bin/env python
+# coding: utf-8
+
+# In[ ]:
+
+
+# This Python 3 environment comes with many helpful analytics libraries installed
+# It is defined by the kaggle/python Docker image: https://github.com/kaggle/docker-python
+# For example, here's several helpful packages to load
+
+import numpy as np # linear algebra
+import pandas as pd # data processing, CSV file I/O (e.g. pd.read_csv)
+
+# Input data files are available in the read-only "../input/" directory
+# For example, running this (by clicking run or pressing Shift+Enter) will list all files under the input directory
+
+import os
+for dirname, _, filenames in os.walk('/kaggle/input'):
+    for filename in filenames:
+        print(os.path.join(dirname, filename))
+
+# You can write up to 20GB to the current directory (/kaggle/working/) that gets preserved as output when you create a version using "Save & Run All" 
+# You can also write temporary files to /kaggle/temp/, but they won't be saved outside of the current session
+
+
+# In[1]:
+
+
+# kernels/paged_attention.py
+
+import torch
+import triton
+import triton.language as tl
+import math
+
+
+@triton.jit
+def paged_attention_kernel(
+    Q_ptr, K_cache_ptr, V_cache_ptr,
+    block_tables_ptr, context_lens_ptr, O_ptr,
+    stride_qb, stride_qh, stride_qd,
+    stride_kb, stride_kh, stride_ks, stride_kd,
+    stride_vb, stride_vh, stride_vs, stride_vd,
+    stride_ob, stride_oh, stride_od,
+    stride_table_b,
+    HEAD_DIM: tl.constexpr,
+    BLOCK_SIZE: tl.constexpr,
+):
+    off_b       = tl.program_id(axis=0)
+    off_h       = tl.program_id(axis=1)
+    context_len = tl.load(context_lens_ptr + off_b)
+    num_blocks  = (context_len + BLOCK_SIZE - 1) // BLOCK_SIZE
+    offs_d      = tl.arange(0, HEAD_DIM)
+    scale       = 1.0 / tl.sqrt(float(HEAD_DIM))
+
+    Q     = tl.load(
+        Q_ptr + off_b * stride_qb + off_h * stride_qh + offs_d * stride_qd
+    )
+    m_i   = tl.full([1], float('-inf'), dtype=tl.float32)
+    l_i   = tl.zeros([1], dtype=tl.float32)
+    O_acc = tl.zeros([HEAD_DIM], dtype=tl.float32)
+
+    for logical_block in range(0, num_blocks):
+        physical_block = tl.load(
+            block_tables_ptr + off_b * stride_table_b + logical_block
+        )
+        offs_s  = tl.arange(0, BLOCK_SIZE)
+        K_block = tl.load(
+            K_cache_ptr
+            + physical_block * stride_kb + off_h * stride_kh
+            + offs_s[:, None] * stride_ks + offs_d[None, :] * stride_kd,
+            mask=offs_s[:, None] < (context_len - logical_block * BLOCK_SIZE),
+            other=0.0,
+        )
+        scores  = tl.sum(Q[None, :] * K_block, axis=1) * scale
+        m_new   = tl.maximum(m_i, tl.max(scores, axis=0))
+        alpha   = tl.exp(m_i - m_new)
+        l_i     = l_i * alpha
+        O_acc   = O_acc * alpha
+        p       = tl.exp(scores - m_new)
+        l_i     = l_i + tl.sum(p, axis=0)
+        m_i     = m_new
+        V_block = tl.load(
+            V_cache_ptr
+            + physical_block * stride_vb + off_h * stride_vh
+            + offs_s[:, None] * stride_vs + offs_d[None, :] * stride_vd,
+            mask=offs_s[:, None] < (context_len - logical_block * BLOCK_SIZE),
+            other=0.0,
+        )
+        O_acc = O_acc + tl.sum(p[:, None] * V_block, axis=0)
+
+    O_acc = O_acc / l_i
+    tl.store(
+        O_ptr + off_b * stride_ob + off_h * stride_oh + offs_d * stride_od,
+        O_acc
+    )
+
+
+def paged_attention(Q, K_cache, V_cache, block_tables, context_lens):
+    B, H, D  = Q.shape
+    O        = torch.zeros(B, H, D, device=Q.device, dtype=Q.dtype)
+    grid     = (B, H)
+    paged_attention_kernel[grid](
+        Q, K_cache, V_cache, block_tables, context_lens, O,
+        Q.stride(0),       Q.stride(1),       Q.stride(2),
+        K_cache.stride(0), K_cache.stride(1), K_cache.stride(2), K_cache.stride(3),
+        V_cache.stride(0), V_cache.stride(1), V_cache.stride(2), V_cache.stride(3),
+        O.stride(0),       O.stride(1),       O.stride(2),
+        block_tables.stride(0),
+        HEAD_DIM=D, BLOCK_SIZE=K_cache.shape[2],
+    )
+    return O
+
+
+def reference_attention(Q, K_cache, V_cache, block_tables, context_lens,
+                        BLOCK_SIZE):
+    """Plain PyTorch reference for correctness checking."""
+    B, H, D = Q.shape
+    outputs = []
+    for b in range(B):
+        ctx    = context_lens[b].item()
+        n_blk  = math.ceil(ctx / BLOCK_SIZE)
+        keys, vals = [], []
+        for lb in range(n_blk):
+            pb   = block_tables[b, lb].item()
+            size = min(BLOCK_SIZE, ctx - lb * BLOCK_SIZE)
+            keys.append(K_cache[pb, :, :size, :])
+            vals.append(V_cache[pb, :, :size, :])
+        K_full = torch.cat(keys, dim=1)   # [H, ctx, D]
+        V_full = torch.cat(vals, dim=1)   # [H, ctx, D]
+        scale  = 1.0 / math.sqrt(D)
+        scores = torch.einsum('hd,hsd->hs', Q[b], K_full) * scale
+        probs  = torch.softmax(scores, dim=-1)
+        out    = torch.einsum('hs,hsd->hd', probs, V_full)
+        outputs.append(out)
+    return torch.stack(outputs)
+
+
+if __name__ == '__main__':
+    torch.manual_seed(0)
+
+    # Configuration
+    BATCH       = 4       # number of concurrent requests
+    NUM_HEADS   = 8       # attention heads
+    HEAD_DIM    = 64      # dimension per head
+    BLOCK_SIZE  = 16      # tokens per physical page
+    MAX_BLOCKS  = 64      # total pages in the physical pool
+
+    # Each request has a different context length between 1 and 128 tokens
+    context_lens = torch.tensor([32, 64, 48, 17], dtype=torch.int32,
+                                device='cuda')
+
+    # Physical KV cache pool: [MAX_BLOCKS, NUM_HEADS, BLOCK_SIZE, HEAD_DIM]
+    K_cache = torch.randn(MAX_BLOCKS, NUM_HEADS, BLOCK_SIZE, HEAD_DIM,
+                          device='cuda', dtype=torch.float32)
+    V_cache = torch.randn(MAX_BLOCKS, NUM_HEADS, BLOCK_SIZE, HEAD_DIM,
+                          device='cuda', dtype=torch.float32)
+
+    # Block tables: each row maps logical block indices to physical pages
+    max_logical = math.ceil(context_lens.max().item() / BLOCK_SIZE)
+    block_tables = torch.zeros(BATCH, max_logical, dtype=torch.int32,
+                               device='cuda')
+    used = 0
+    for b in range(BATCH):
+        n = math.ceil(context_lens[b].item() / BLOCK_SIZE)
+        for lb in range(n):
+            block_tables[b, lb] = used
+            used += 1
+
+    # Single new query token per request: [BATCH, NUM_HEADS, HEAD_DIM]
+    Q = torch.randn(BATCH, NUM_HEADS, HEAD_DIM, device='cuda',
+                    dtype=torch.float32)
+
+    # Run Triton kernel
+    triton_out = paged_attention(Q, K_cache, V_cache, block_tables,
+                                 context_lens)
+
+    # Run PyTorch reference
+    ref_out = reference_attention(Q, K_cache, V_cache, block_tables,
+                                  context_lens, BLOCK_SIZE)
+
+    max_diff = (triton_out - ref_out).abs().max().item()
+    print(f"Max absolute difference: {max_diff:.6f}")
+    print(f"Match: {torch.allclose(triton_out, ref_out, atol=1e-4)}")
+

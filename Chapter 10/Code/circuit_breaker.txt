@@ -1,0 +1,84 @@
+# gateway/circuit_breaker.py
+import asyncio
+import time
+import httpx
+from enum import Enum
+from dataclasses import dataclass, field
+from typing import Dict, Optional
+
+class CircuitState(Enum):
+    CLOSED = "closed"       # Normal operation
+    OPEN = "open"           # Backend presumed failing, requests blocked
+    HALF_OPEN = "half_open" # Probing to check recovery
+
+@dataclass
+class CircuitBreaker:
+    backend_id: str
+    failure_threshold: int = 5         # Failures before opening
+    success_threshold: int = 2         # Consecutive successes to close from half-open
+    cooldown_seconds: float = 30.0     # Time before switching OPEN -> HALF_OPEN
+    state: CircuitState = CircuitState.CLOSED
+    failure_count: int = 0
+    success_count: int = 0
+    last_failure_time: float = 0.0
+
+    def record_success(self):
+        self.failure_count = 0
+        if self.state == CircuitState.HALF_OPEN:
+            self.success_count += 1
+            if self.success_count >= self.success_threshold:
+                self.state = CircuitState.CLOSED
+                self.success_count = 0
+
+    def record_failure(self):
+        self.failure_count += 1
+        self.success_count = 0
+        self.last_failure_time = time.monotonic()
+        if self.failure_count >= self.failure_threshold:
+            self.state = CircuitState.OPEN
+
+    def allow_request(self) -> bool:
+        if self.state == CircuitState.CLOSED:
+            return True
+        if self.state == CircuitState.OPEN:
+            elapsed = time.monotonic() - self.last_failure_time
+            if elapsed >= self.cooldown_seconds:
+                self.state = CircuitState.HALF_OPEN
+                return True  # Allow one probe
+            return False
+        if self.state == CircuitState.HALF_OPEN:
+            return True  # Let through limited traffic
+        return False
+
+class CircuitBreakerRegistry:
+    def __init__(self):
+        self.breakers: Dict[str, CircuitBreaker] = {}
+
+    def get_or_create(self, backend_id: str) -> CircuitBreaker:
+        if backend_id not in self.breakers:
+            self.breakers[backend_id] = CircuitBreaker(backend_id=backend_id)
+        return self.breakers[backend_id]
+
+    async def call(self, backend, body: dict) -> dict:
+        breaker = self.get_or_create(backend.id)
+
+        if not breaker.allow_request():
+            raise RuntimeError(
+                f"Circuit open for backend {backend.id}. "
+                f"Last failure {time.monotonic() - breaker.last_failure_time:.1f}s ago."
+            )
+
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                resp = await client.post(
+                    f"{backend.url}/v1/chat/completions",
+                    json=body,
+                    headers={"Content-Type": "application/json"},
+                )
+                resp.raise_for_status()
+                breaker.record_success()
+                return resp.json()
+        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+            breaker.record_failure()
+            raise RuntimeError(f"Backend {backend.id} failed: {exc}")
+

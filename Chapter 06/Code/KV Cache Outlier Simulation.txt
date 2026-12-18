@@ -1,0 +1,205 @@
+import numpy as np
+
+# ─────────────────────────────────────────────────────────────
+# KV Cache Quantization Simulation
+# Covers: K, V tensors, KV Cache store, attention scores, outlier impact
+# ─────────────────────────────────────────────────────────────
+
+np.random.seed(42)
+
+# ── Hyperparameters ──────────────────────────────────────────
+SEQ_LEN   = 6    # number of tokens in the sequence
+NUM_HEADS = 2    # attention heads
+HEAD_DIM  = 4    # dimension per head
+B         = 8    # target bit-width → INT8
+Q_MAX     = 2 ** (B - 1) - 1   # = 127
+
+# ── Simulate Q, K, V projections ─────────────────────────────
+Q = np.random.randn(SEQ_LEN, NUM_HEADS, HEAD_DIM).astype(np.float32)
+K = np.random.randn(SEQ_LEN, NUM_HEADS, HEAD_DIM).astype(np.float32)
+V = np.random.randn(SEQ_LEN, NUM_HEADS, HEAD_DIM).astype(np.float32)
+
+# Inject outliers to demonstrate their impact
+K[2, 1, 3] =  45.0   # ← K OUTLIER at token=2, head=1
+V[4, 0, 1] = -38.5   # ← V OUTLIER at token=4, head=0
+
+
+# ─────────────────────────────────────────────────────────────
+# Core helpers
+# ─────────────────────────────────────────────────────────────
+def quantize(x: np.ndarray, q_max: int = 127):
+    """Symmetric per-tensor INT8 quantization."""
+    scale = np.max(np.abs(x)) / q_max
+    q = np.clip(np.round(x / scale), -q_max, q_max).astype(np.int8)
+    return q, float(scale)
+
+def dequantize(q: np.ndarray, scale: float) -> np.ndarray:
+    return q.astype(np.float32) * scale
+
+def mae(orig, rec):
+    return float(np.mean(np.abs(orig - rec)))
+
+def max_err(orig, rec):
+    return float(np.max(np.abs(orig - rec)))
+
+
+# ─────────────────────────────────────────────────────────────
+# KV CACHE CLASS
+# ─────────────────────────────────────────────────────────────
+class KVCache:
+    """
+    Simulates a KV Cache that stores INT8-quantized K and V tensors.
+    Each token's K and V are quantized independently on insertion
+    and dequantized on retrieval — just like real LLM inference.
+    """
+
+    def __init__(self, name="KVCache"):
+        self.name  = name
+        self.store = []
+
+    def add_token(self, token_id: int, k_vec: np.ndarray, v_vec: np.ndarray):
+        """Quantize and store K, V for a new token."""
+        k_q, k_scale = quantize(k_vec)
+        v_q, v_scale = quantize(v_vec)
+        self.store.append({
+            "token_id": token_id,
+            "K_q": k_q,     "K_scale": k_scale,
+            "V_q": v_q,     "V_scale": v_scale,
+            "K_orig": k_vec.copy(),
+            "V_orig": v_vec.copy(),
+        })
+
+    def retrieve(self, token_id: int):
+        """Dequantize and return K, V for a given token."""
+        entry = self.store[token_id]
+        K_rec = dequantize(entry["K_q"], entry["K_scale"])
+        V_rec = dequantize(entry["V_q"], entry["V_scale"])
+        return K_rec, V_rec
+
+    def memory_bytes_int8(self):
+        """Memory used by the INT8 quantized cache."""
+        total = 0
+        for e in self.store:
+            total += e["K_q"].nbytes + e["V_q"].nbytes   # INT8 tensors
+            total += 8   # 2 × float32 scale factors (4 bytes each)
+        return total
+
+    def memory_bytes_fp32(self):
+        """Memory that would be used if stored in FP32."""
+        total = 0
+        for e in self.store:
+            total += e["K_orig"].nbytes + e["V_orig"].nbytes
+        return total
+
+
+# ─────────────────────────────────────────────────────────────
+# STEP 1 — Build KV Cache (token by token, auto-regressive)
+# ─────────────────────────────────────────────────────────────
+cache = KVCache("INT8-KVCache")
+
+print("=" * 68)
+print("  STEP 1 — KV CACHE BUILD  (quantizing K, V per token)")
+print("=" * 68)
+print(f"  Config : {SEQ_LEN} tokens | {NUM_HEADS} heads | {HEAD_DIM} head_dim | INT{B}\n")
+print(f"  {'Token':>6}  {'K scale':>10}  {'V scale':>10}  "
+      f"{'K MAE':>10}  {'V MAE':>10}  Note")
+print(f"  {'-'*65}")
+
+for t in range(SEQ_LEN):
+    k_vec = K[t]   # shape: (num_heads, head_dim)
+    v_vec = V[t]
+    cache.add_token(t, k_vec, v_vec)
+
+    e = cache.store[t]
+    k_rec, v_rec = cache.retrieve(t)
+    k_mae_val = mae(k_vec, k_rec)
+    v_mae_val = mae(v_vec, v_rec)
+
+    note = ""
+    if np.max(np.abs(k_vec)) > 10: note = "← K OUTLIER ⚠️"
+    elif np.max(np.abs(v_vec)) > 10: note = "← V OUTLIER ⚠️"
+
+    print(f"  {t:>6}  {e['K_scale']:>10.5f}  {e['V_scale']:>10.5f}  "
+          f"{k_mae_val:>10.6f}  {v_mae_val:>10.6f}  {note}")
+
+fp32_kb  = cache.memory_bytes_fp32() / 1024
+int8_kb  = cache.memory_bytes_int8() / 1024
+print(f"\n  FP32 KV Cache : {fp32_kb:.3f} KB")
+print(f"  INT8 KV Cache : {int8_kb:.3f} KB")
+print(f"  Compression   : {fp32_kb / int8_kb:.1f}× smaller\n")
+
+
+# ─────────────────────────────────────────────────────────────
+# STEP 2 — Attention Score using Cached K
+# Q @ K_cached^T  (dot product over heads + dims)
+# ─────────────────────────────────────────────────────────────
+print("=" * 68)
+print("  STEP 2 — ATTENTION SCORES  (Q · K_cached vs Q · K_orig)")
+print("=" * 68)
+print(f"  {'Token':>6}  {'Attn FP32':>14}  {'Attn INT8':>14}  "
+      f"{'Error':>10}  Note")
+print(f"  {'-'*60}")
+
+for t in range(SEQ_LEN):
+    q_vec = Q[t]
+    k_fp  = K[t]
+    k_rec, _ = cache.retrieve(t)
+
+    score_fp  = float(np.sum(q_vec * k_fp))
+    score_int = float(np.sum(q_vec * k_rec))
+    err = abs(score_fp - score_int)
+    flag = " ← large (outlier)" if err > 1.0 else ""
+    print(f"  {t:>6}  {score_fp:>14.6f}  {score_int:>14.6f}  "
+          f"{err:>10.6f}{flag}")
+
+
+# ─────────────────────────────────────────────────────────────
+# STEP 3 — Output using Cached V (weighted sum)
+# ─────────────────────────────────────────────────────────────
+print("\n" + "=" * 68)
+print("  STEP 3 — OUTPUT VECTORS  (V_cached weighted sum)")
+print("=" * 68)
+
+# Uniform attention weights for demo (softmax would be used in practice)
+attn_weights = np.ones(SEQ_LEN) / SEQ_LEN
+
+output_fp32 = np.zeros((NUM_HEADS, HEAD_DIM), dtype=np.float32)
+output_int8 = np.zeros((NUM_HEADS, HEAD_DIM), dtype=np.float32)
+
+for t in range(SEQ_LEN):
+    _, v_rec = cache.retrieve(t)
+    output_fp32 += attn_weights[t] * V[t]
+    output_int8 += attn_weights[t] * v_rec
+
+output_err = np.abs(output_fp32 - output_int8)
+print(f"  Output FP32     : {np.round(output_fp32.flatten(), 4)}")
+print(f"  Output INT8     : {np.round(output_int8.flatten(), 4)}")
+print(f"  Abs Error       : {np.round(output_err.flatten(), 6)}")
+print(f"  Output MAE      : {mae(output_fp32, output_int8):.6f}")
+
+
+# ─────────────────────────────────────────────────────────────
+# STEP 4 — Outlier Impact Comparison
+# ─────────────────────────────────────────────────────────────
+print("\n" + "=" * 68)
+print("  STEP 4 — OUTLIER IMPACT  (token 2, head 1, K-vector)")
+print("=" * 68)
+
+k_with    = K[2, 1, :]
+k_without = k_with.copy()
+k_without[-1] = 0.26   # replace outlier with a normal value
+
+for label, vec in [("Without Outlier", k_without),
+                   ("With Outlier   ", k_with)]:
+    q_int, scale = quantize(vec)
+    rec = dequantize(q_int, scale)
+    errs = np.abs(vec - rec)
+    print(f"\n  [{label}]")
+    print(f"    Values     : {np.round(vec, 3)}")
+    print(f"    Scale      : {scale:.6f}  "
+          f"({'HUGE — outlier dominates!' if scale > 0.1 else 'fine-grained ✅'})")
+    print(f"    INT8       : {q_int}")
+    print(f"    Recovered  : {np.round(rec, 4)}")
+    print(f"    Errors     : {np.round(errs, 5)}")
+    print(f"    MAE={mae(vec,rec):.6f}  Max={max_err(vec,rec):.6f}  "
+          f"{'❌ degraded' if mae(vec,rec) > 0.01 else '✅ accurate'}")

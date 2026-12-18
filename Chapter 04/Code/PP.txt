@@ -1,0 +1,23 @@
+from vllm import LLM, SamplingParams
+import os
+import logging
+
+os.environ["VLLM_LOGGING_LEVEL"]="INFO"
+# Initialize Llama 3.2 1B model with pipeline parallelism across 2 GPUs
+llm = LLM(
+    model="meta-llama/Llama-3.2-1B",
+    pipeline_parallel_size=2,   # Split model layers across 2 GPUs
+    tensor_parallel_size=1,     # No tensor parallelism within each stage
+    dtype="float16",
+)
+sampling_params = SamplingParams(
+    temperature=0.8,
+    top_p=0.95,
+    max_tokens=10,
+)
+prompts = [ "Pipeline parallelism is a technique that"]
+   
+outputs = llm.generate(prompts, sampling_params)
+print(f"\nFinal Output:", {outputs[0].outputs[0].text!r} )
+
+

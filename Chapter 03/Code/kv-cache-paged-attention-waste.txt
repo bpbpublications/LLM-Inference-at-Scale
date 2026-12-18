@@ -1,0 +1,632 @@
+#!/usr/bin/env python
+# coding: utf-8
+
+# In[ ]:
+
+
+# This Python 3 environment comes with many helpful analytics libraries installed
+# It is defined by the kaggle/python Docker image: https://github.com/kaggle/docker-python
+# For example, here's several helpful packages to load
+
+import numpy as np # linear algebra
+import pandas as pd # data processing, CSV file I/O (e.g. pd.read_csv)
+
+# Input data files are available in the read-only "../input/" directory
+# For example, running this (by clicking run or pressing Shift+Enter) will list all files under the input directory
+
+import os
+for dirname, _, filenames in os.walk('/kaggle/input'):
+    for filename in filenames:
+        print(os.path.join(dirname, filename))
+
+# You can write up to 20GB to the current directory (/kaggle/working/) that gets preserved as output when you create a version using "Save & Run All" 
+# You can also write temporary files to /kaggle/temp/, but they won't be saved outside of the current session
+
+
+# In[3]:
+
+
+import plotly.io as pio
+import plotly.graph_objects as go
+import json
+import random
+import math
+
+random.seed(42)
+
+# Simulate 20 requests with random actual lengths (exponential distribution)
+num_requests = 20
+max_seq_len = 512
+block_size = 16
+
+actual_lengths = [min(int(random.expovariate(1/80)) + 10, max_seq_len) for _ in range(num_requests)]
+
+# -----------------------------------------------------------------------
+# Method 1: Static Pre-allocation (allocate max_seq_len for every request)
+# -----------------------------------------------------------------------
+class StaticPreallocationKVCache:
+    def __init__(self, max_seq_len, num_requests):
+        self.max_seq_len = max_seq_len
+        self.total_slots = max_seq_len * num_requests
+        self.allocations = {}
+
+    def allocate(self, request_id, actual_len):
+        self.allocations[request_id] = {
+            "allocated": self.max_seq_len,
+            "used": actual_len
+        }
+
+    def utilization(self):
+        total_allocated = sum(v["allocated"] for v in self.allocations.values())
+        total_used = sum(v["used"] for v in self.allocations.values())
+        return total_used / total_allocated * 100
+
+# -----------------------------------------------------------------------
+# Method 2: Dynamic Allocation (allocate exact length but contiguous;
+#           external fragmentation modeled as 30% overhead on average)
+# -----------------------------------------------------------------------
+class DynamicContiguousKVCache:
+    def __init__(self):
+        self.allocations = {}
+        self.fragmentation_overhead = 0.30  # 30% external fragmentation
+
+    def allocate(self, request_id, actual_len):
+        # Allocate actual length, but external fragmentation wastes ~30% of pool
+        self.allocations[request_id] = {
+            "allocated": actual_len,
+            "used": actual_len
+        }
+
+    def utilization(self):
+        total_used = sum(v["used"] for v in self.allocations.values())
+        # External fragmentation: pool is 1/(1-0.30) larger than sum of allocations
+        effective_pool = total_used / (1 - self.fragmentation_overhead)
+        return total_used / effective_pool * 100
+
+# -----------------------------------------------------------------------
+# Method 3: vLLM PagedAttention (fixed blocks; internal frag <= block_size-1)
+# -----------------------------------------------------------------------
+class PagedAttentionKVCache:
+    def __init__(self, block_size, total_physical_blocks):
+        self.block_size = block_size
+        self.total_physical_blocks = total_physical_blocks
+        self.free_list = list(range(total_physical_blocks))
+        self.block_tables = {}  # request_id -> list of physical block ids
+
+    def allocate(self, request_id, actual_len):
+        num_blocks_needed = math.ceil(actual_len / self.block_size)
+        if len(self.free_list) < num_blocks_needed:
+            raise MemoryError("Out of physical blocks")
+        assigned = [self.free_list.pop(0) for _ in range(num_blocks_needed)]
+        self.block_tables[request_id] = {
+            "blocks": assigned,
+            "actual_len": actual_len,
+            "allocated_slots": num_blocks_needed * self.block_size
+        }
+
+    def free(self, request_id):
+        blocks = self.block_tables.pop(request_id)["blocks"]
+        self.free_list.extend(blocks)
+
+    def utilization(self):
+        total_allocated = sum(v["allocated_slots"] for v in self.block_tables.values())
+        total_used = sum(v["actual_len"] for v in self.block_tables.values())
+        return total_used / total_allocated * 100 if total_allocated > 0 else 0
+
+# -----------------------------------------------------------------------
+# Run simulation
+# -----------------------------------------------------------------------
+total_paged_blocks = sum(math.ceil(l / block_size) for l in actual_lengths) + 10
+
+static_cache = StaticPreallocationKVCache(max_seq_len, num_requests)
+dynamic_cache = DynamicContiguousKVCache()
+paged_cache = PagedAttentionKVCache(block_size, total_paged_blocks)
+
+util_static_series = []
+util_dynamic_series = []
+util_paged_series = []
+
+for i, length in enumerate(actual_lengths):
+    req_id = f"req_{i}"
+    static_cache.allocate(req_id, length)
+    dynamic_cache.allocate(req_id, length)
+    paged_cache.allocate(req_id, length)
+
+    util_static_series.append(round(static_cache.utilization(), 2))
+    util_dynamic_series.append(round(dynamic_cache.utilization(), 2))
+    util_paged_series.append(round(paged_cache.utilization(), 2))
+
+req_labels = [f"R{i+1}" for i in range(num_requests)]
+
+# Print summary for verification
+print(f"Final utilization - Static: {util_static_series[-1]:.1f}%  |  "
+      f"Dynamic: {util_dynamic_series[-1]:.1f}%  |  PagedAttention: {util_paged_series[-1]:.1f}%")
+print(f"Actual lengths sample: {actual_lengths[:5]}")
+
+# -----------------------------------------------------------------------
+# Chart 1: Utilization over requests (line chart)
+# -----------------------------------------------------------------------
+fig1 = go.Figure()
+fig1.add_scatter(x=req_labels, y=util_static_series, mode='lines+markers',
+                 name='Static Pre-allocation', line=dict(width=2))
+fig1.add_scatter(x=req_labels, y=util_dynamic_series, mode='lines+markers',
+                 name='Dynamic Contiguous', line=dict(width=2))
+fig1.add_scatter(x=req_labels, y=util_paged_series, mode='lines+markers',
+                 name='PagedAttention (vLLM)', line=dict(width=2.5))
+
+fig1.update_layout(
+    title={"text": "KV Cache Utilization as Requests Accumulate<br><span style='font-size:16px;font-weight:normal;'>Source: Simulation | vLLM PagedAttention maintains highest utilization</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.05, xanchor='center', x=0.5)
+)
+fig1.update_xaxes(title_text="Request Index")
+fig1.update_yaxes(title_text="Utilization (%)", range=[0, 105])
+fig1.show()
+
+# -----------------------------------------------------------------------
+# Chart 2: Final utilization bar chart + wasted memory breakdown
+# -----------------------------------------------------------------------
+methods = ["Static<br>Pre-allocation", "Dynamic<br>Contiguous", "PagedAttention<br>(vLLM)"]
+final_util = [util_static_series[-1], util_dynamic_series[-1], util_paged_series[-1]]
+final_waste = [100 - u for u in final_util]
+
+fig2 = go.Figure()
+fig2.add_bar(x=methods, y=final_util, name="Utilized (%)")
+fig2.add_bar(x=methods, y=final_waste, name="Wasted (%)")
+fig2.update_layout(
+    barmode='stack',
+    title={"text": "Final KV Cache Utilization vs Waste<br><span style='font-size:16px;font-weight:normal;'>Source: Simulation (20 reqs, exp. length dist.) | PagedAttention minimizes waste</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.05, xanchor='center', x=0.5)
+)
+fig2.update_xaxes(title_text="Allocation Method")
+fig2.update_yaxes(title_text="Memory (%)", range=[0, 100])
+fig2.show()
+
+# -----------------------------------------------------------------------
+# Chart 3: Per-request wasted tokens
+# -----------------------------------------------------------------------
+static_waste_per_req = [max_seq_len - l for l in actual_lengths]
+paged_waste_per_req = [math.ceil(l / block_size) * block_size - l for l in actual_lengths]
+
+fig3 = go.Figure()
+fig3.add_bar(x=req_labels, y=static_waste_per_req, name='Static Pre-alloc Waste')
+fig3.add_bar(x=req_labels, y=paged_waste_per_req, name='PagedAttention Waste')
+fig3.update_layout(
+    barmode='group',
+    title={"text": "Per-Request Wasted KV Slots<br><span style='font-size:16px;font-weight:normal;'>Source: Simulation | Static wastes up to 500 slots; paged wastes at most 15 (block_size-1)</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.05, xanchor='center', x=0.5)
+)
+fig3.update_xaxes(title_text="Request Index")
+fig3.update_yaxes(title_text="Wasted Slots")
+fig3.show()
+
+
+
+# In[2]:
+
+
+import plotly.graph_objects as go
+import json
+
+fig = go.Figure()
+
+W = 1200
+H = 1800
+
+def box(fig, x, y, w, h, text, color, text_color="#ffffff", border="#ffffff", fontsize=15, radius=12):
+    # Draw rounded rect via path
+    fig.add_shape(type="rect",
+        x0=x, y0=y, x1=x+w, y1=y+h,
+        fillcolor=color, line=dict(color=border, width=2),
+        xref="x", yref="y"
+    )
+    fig.add_annotation(
+        x=x+w/2, y=y+h/2,
+        text=text, showarrow=False,
+        font=dict(size=fontsize, color=text_color, family="monospace"),
+        align="center", xref="x", yref="y"
+    )
+
+def diamond(fig, cx, cy, hw, hh, text, color, text_color="#ffffff", border="#f4d03f", fontsize=14):
+    fig.add_shape(type="path",
+        path=f"M {cx},{cy+hh} L {cx+hw},{cy} L {cx},{cy-hh} L {cx-hw},{cy} Z",
+        fillcolor=color, line=dict(color=border, width=2),
+        xref="x", yref="y"
+    )
+    fig.add_annotation(
+        x=cx, y=cy,
+        text=text, showarrow=False,
+        font=dict(size=fontsize, color=text_color, family="monospace"),
+        align="center", xref="x", yref="y"
+    )
+
+def arrow(fig, x0, y0, x1, y1, label="", color="#aaaaaa"):
+    fig.add_annotation(
+        x=x1, y=y1, ax=x0, ay=y0,
+        xref="x", yref="y", axref="x", ayref="y",
+        showarrow=True,
+        arrowhead=3, arrowsize=1.2, arrowwidth=2,
+        arrowcolor=color,
+        font=dict(size=13, color="#ffdd88"),
+        text=label, align="center"
+    )
+
+def harrow(fig, x0, y0, x1, y1, label="", color="#aaaaaa"):
+    # horizontal path arrow
+    mid_x = (x0 + x1) / 2
+    fig.add_shape(type="line",
+        x0=x0, y0=y0, x1=x1, y1=y1,
+        line=dict(color=color, width=2),
+        xref="x", yref="y"
+    )
+    arrow(fig, x0, y0, x1, y1, label, color)
+
+# ---- Layout constants ----
+CX = 600       # center x
+BW = 400       # box width
+BH = 60        # box height
+DH = 55        # diamond half height
+DW = 170       # diamond half width
+
+COLORS = {
+    "start":    "#1a1a2e",
+    "intake":   "#163150",
+    "budget":   "#163150",
+    "decision": "#2d2d44",
+    "alloc":    "#1a3a4a",
+    "dispatch": "#0f3460",
+    "gpu":      "#0f3460",
+    "sample":   "#1a3a4a",
+    "finished": "#1b4332",
+    "running":  "#163150",
+    "preempt":  "#3d0000",
+    "end":      "#1a1a2e",
+}
+
+nodes = {}
+
+# Y positions from top to bottom (high y = top in our coordinate)
+# We'll use y increasing downward mapped to plotly inverted y
+# Use plain coordinates, then invert at layout
+
+y = 1750
+# START
+nodes['start'] = (CX, y)
+box(fig, CX-180, y-25, 360, 50, "🔄  Iteration  i  Begins", COLORS['start'], border="#7c83fd", fontsize=16)
+y -= 100
+
+# DRAIN
+nodes['drain'] = (CX, y)
+box(fig, CX-BW//2, y-BH//2, BW, BH, "📥  Drain IPC Channel<br>Receive new requests from client", COLORS['intake'], border="#48cae4", fontsize=14)
+y -= 95
+
+# ENQUEUE
+nodes['enqueue'] = (CX, y)
+box(fig, CX-BW//2, y-BH//2, BW, BH, "📋  Enqueue to WAITING deque<br>Tokenized request_ids added", COLORS['intake'], border="#48cae4", fontsize=14)
+y -= 95
+
+# LOAD RUNNING
+nodes['load'] = (CX, y)
+box(fig, CX-BW//2, y-BH//2, BW, BH, "📊  Load RUNNING list<br>Inspect all active sequences", COLORS['budget'], border="#48cae4", fontsize=14)
+y -= 95
+
+# COMPUTE BUDGET
+nodes['budget'] = (CX, y)
+box(fig, CX-BW//2, y-BH//2, BW, BH, "🧮  Compute Token Budget<br>budget = max_batched_tokens − tokens_in_running", COLORS['budget'], border="#48cae4", fontsize=13)
+y -= 115
+
+# DECISION 1: budget > 0?
+nodes['d1'] = (CX, y)
+diamond(fig, CX, y, DW, DH, "budget > 0<br>AND waiting<br>not empty?", COLORS['decision'], border="#f4d03f", fontsize=13)
+y -= 120
+
+# POP
+nodes['pop'] = (CX, y)
+box(fig, CX-BW//2, y-BH//2, BW, BH, "🔓  Pop next request from WAITING deque", COLORS['alloc'], border="#48cae4", fontsize=14)
+y -= 95
+
+# ALLOCATE
+nodes['alloc'] = (CX, y)
+box(fig, CX-BW//2, y-BH//2, BW, BH, "🧱  allocate_slots(req, n_tokens)<br>KV blocks assigned · Block table updated", COLORS['alloc'], border="#48cae4", fontsize=13)
+y -= 95
+
+# MOVE TO RUNNING
+nodes['move'] = (CX, y)
+box(fig, CX-BW//2, y-BH//2, BW, BH, "➕  Move  WAITING → RUNNING<br>Decrement budget", COLORS['alloc'], border="#48cae4", fontsize=14)
+y -= 115
+
+# DISPATCH (budget=0, branch from d1 to right then down)
+y_dispatch = y
+nodes['dispatch'] = (CX, y)
+box(fig, CX-BW//2, y-BH//2, BW, BH, "🚀  Dispatch Batch to ModelExecutor<br>ExecuteModelRequest with block_tables", COLORS['dispatch'], border="#7c83fd", fontsize=13)
+y -= 95
+
+# GPU
+nodes['gpu'] = (CX, y)
+box(fig, CX-BW//2, y-BH//2, BW, BH, "⚡  GPU Forward Pass<br>FlashAttention per layer · PagedAttention reads block_tables for K,V", COLORS['gpu'], border="#7c83fd", fontsize=12)
+y -= 95
+
+# SAMPLER
+nodes['sample'] = (CX, y)
+box(fig, CX-BW//2, y-BH//2, BW, BH, "🎲  Sampler<br>temperature · top-p · top-k  →  one token per sequence", COLORS['sample'], border="#48cae4", fontsize=13)
+y -= 115
+
+# DECISION 2: EOS?
+nodes['d2'] = (CX, y)
+diamond(fig, CX, y, DW, DH, "EOS token<br>or<br>max_tokens?", COLORS['decision'], border="#f4d03f", fontsize=13)
+y -= 120
+
+# FINISHED (left branch)
+fx = CX - 280
+nodes['finished'] = (fx, y)
+box(fig, fx-BW//2, y-BH//2+10, BW, BH+10, "✅  Mark FINISHED<br>Free KV blocks  O(B)<br>Stream output · Remove from RUNNING", COLORS['finished'], border="#52b788", fontsize=12)
+
+# RUNNING (right branch)
+rx = CX + 280
+nodes['still_running'] = (rx, y)
+box(fig, rx-BW//2, y-BH//2, BW, BH, "➕  Append token to sequence<br>Remain in RUNNING", COLORS['running'], border="#48cae4", fontsize=13)
+
+y -= 115
+
+# DECISION 3: Memory pressure?
+nodes['d3'] = (CX, y)
+diamond(fig, CX, y, DW, DH, "Memory<br>pressure<br>detected?", COLORS['decision'], border="#f4d03f", fontsize=13)
+y -= 120
+
+# PREEMPT (left)
+px = CX - 280
+nodes['preempt'] = (px, y)
+box(fig, px-BW//2, y-BH//2-10, BW, BH+20, "⚠️  Preempt low-priority seq<br>Swap KV blocks to CPU DRAM<br>or Discard → recompute later<br>Return seq to WAITING", COLORS['preempt'], border="#e63946", fontsize=12)
+
+y -= 95
+
+# END
+nodes['end'] = (CX, y)
+box(fig, CX-220, y-25, 440, 50, "🔄  Iteration  i+1  Begins — No sleep", COLORS['end'], border="#7c83fd", fontsize=16)
+
+# ---- Arrows (straight, vertical main trunk) ----
+def mid(a, b): return ((a[0]+b[0])/2, (a[1]+b[1])/2)
+
+arrow(fig, *nodes['start'],    nodes['drain'][0],    nodes['drain'][1]+BH//2)
+arrow(fig, nodes['drain'][0],  nodes['drain'][1]-BH//2,  nodes['enqueue'][0], nodes['enqueue'][1]+BH//2)
+arrow(fig, nodes['enqueue'][0],nodes['enqueue'][1]-BH//2, nodes['load'][0],   nodes['load'][1]+BH//2)
+arrow(fig, nodes['load'][0],   nodes['load'][1]-BH//2,   nodes['budget'][0],  nodes['budget'][1]+BH//2)
+arrow(fig, nodes['budget'][0], nodes['budget'][1]-BH//2, nodes['d1'][0],      nodes['d1'][1]+DH)
+
+# d1 YES (up to pop)
+arrow(fig, nodes['d1'][0], nodes['d1'][1]+DH, nodes['pop'][0], nodes['pop'][1]+BH//2, "YES", "#52b788")
+arrow(fig, nodes['pop'][0], nodes['pop'][1]-BH//2, nodes['alloc'][0], nodes['alloc'][1]+BH//2)
+arrow(fig, nodes['alloc'][0], nodes['alloc'][1]-BH//2, nodes['move'][0], nodes['move'][1]+BH//2)
+
+# move loops back to d1 — draw elbow left side
+loop_x = CX - 320
+fig.add_shape(type="line", x0=CX-BW//2, y0=nodes['move'][1], x1=loop_x, y1=nodes['move'][1],
+    line=dict(color="#aaaaaa", width=2), xref="x", yref="y")
+fig.add_shape(type="line", x0=loop_x, y0=nodes['move'][1], x1=loop_x, y1=nodes['d1'][1],
+    line=dict(color="#aaaaaa", width=2), xref="x", yref="y")
+arrow(fig, loop_x, nodes['d1'][1], nodes['d1'][0]-DW, nodes['d1'][1], "", "#aaaaaa")
+fig.add_annotation(x=loop_x-55, y=(nodes['move'][1]+nodes['d1'][1])/2,
+    text="Loop back", showarrow=False, font=dict(size=12, color="#ffdd88"), xref="x", yref="y")
+
+# d1 NO — right elbow to dispatch
+right_x = CX + 320
+fig.add_shape(type="line", x0=nodes['d1'][0]+DW, y0=nodes['d1'][1], x1=right_x, y1=nodes['d1'][1],
+    line=dict(color="#aaaaaa", width=2), xref="x", yref="y")
+fig.add_shape(type="line", x0=right_x, y0=nodes['d1'][1], x1=right_x, y1=nodes['dispatch'][1],
+    line=dict(color="#aaaaaa", width=2), xref="x", yref="y")
+arrow(fig, right_x, nodes['dispatch'][1], CX+BW//2, nodes['dispatch'][1], "NO", "#aaaaaa")
+
+arrow(fig, nodes['dispatch'][0], nodes['dispatch'][1]-BH//2, nodes['gpu'][0], nodes['gpu'][1]+BH//2)
+arrow(fig, nodes['gpu'][0],      nodes['gpu'][1]-BH//2,      nodes['sample'][0], nodes['sample'][1]+BH//2)
+arrow(fig, nodes['sample'][0],   nodes['sample'][1]-BH//2,   nodes['d2'][0],   nodes['d2'][1]+DH)
+
+# d2 YES (left) to finished
+fig.add_shape(type="line", x0=nodes['d2'][0]-DW, y0=nodes['d2'][1], x1=fx, y1=nodes['d2'][1],
+    line=dict(color="#52b788", width=2), xref="x", yref="y")
+arrow(fig, fx, nodes['d2'][1], fx, nodes['finished'][1]+BH//2+10, "YES", "#52b788")
+
+# d2 NO (right) to still_running
+fig.add_shape(type="line", x0=nodes['d2'][0]+DW, y0=nodes['d2'][1], x1=rx, y1=nodes['d2'][1],
+    line=dict(color="#aaaaaa", width=2), xref="x", yref="y")
+arrow(fig, rx, nodes['d2'][1], rx, nodes['still_running'][1]+BH//2, "NO", "#aaaaaa")
+
+# both branches converge to d3
+arrow(fig, fx, nodes['finished'][1]-BH//2-10, fx, nodes['d3'][1], "", "#52b788")
+fig.add_shape(type="line", x0=fx, y0=nodes['d3'][1], x1=CX-DW, y1=nodes['d3'][1],
+    line=dict(color="#52b788", width=2), xref="x", yref="y")
+arrow(fig, rx, nodes['still_running'][1]-BH//2, rx, nodes['d3'][1], "", "#aaaaaa")
+fig.add_shape(type="line", x0=rx, y0=nodes['d3'][1], x1=CX+DW, y1=nodes['d3'][1],
+    line=dict(color="#aaaaaa", width=2), xref="x", yref="y")
+# center arrow into d3
+arrow(fig, CX, nodes['d2'][1]-DH, CX, nodes['d3'][1]+DH)
+
+# d3 YES → preempt
+fig.add_shape(type="line", x0=nodes['d3'][0]-DW, y0=nodes['d3'][1], x1=px, y1=nodes['d3'][1],
+    line=dict(color="#e63946", width=2), xref="x", yref="y")
+arrow(fig, px, nodes['d3'][1], px, nodes['preempt'][1]+BH//2+20, "YES", "#e63946")
+
+# preempt → back to enqueue (loop left side far)
+far_left = CX - 530
+fig.add_shape(type="line", x0=px-BW//2, y0=nodes['preempt'][1], x1=far_left, y1=nodes['preempt'][1],
+    line=dict(color="#e63946", width=2), xref="x", yref="y")
+fig.add_shape(type="line", x0=far_left, y0=nodes['preempt'][1], x1=far_left, y1=nodes['enqueue'][1],
+    line=dict(color="#e63946", width=2), xref="x", yref="y")
+arrow(fig, far_left, nodes['enqueue'][1], CX-BW//2, nodes['enqueue'][1], "→ WAITING", "#e63946")
+
+# d3 NO → end
+arrow(fig, nodes['d3'][0], nodes['d3'][1]-DH, nodes['end'][0], nodes['end'][1]+25, "NO", "#aaaaaa")
+
+fig.update_layout(
+    plot_bgcolor="#0d1117",
+    paper_bgcolor="#0d1117",
+    xaxis=dict(range=[0, W], showgrid=False, zeroline=False, showticklabels=False),
+    yaxis=dict(range=[nodes['end'][1]-60, 1800], showgrid=False, zeroline=False, showticklabels=False),
+    width=W, height=H,
+    margin=dict(l=20, r=20, t=60, b=20),
+    title=dict(
+        text="vLLM Iteration-Level Scheduling<br><span style='font-size:16px;font-weight:normal'>One transformer forward pass per loop — no sleep between iterations</span>",
+        font=dict(size=22, color="#e0e0ff"),
+        x=0.5
+    )
+)
+
+
+fig.show()
+
+
+
+# In[6]:
+
+
+import plotly.io as pio
+import plotly.graph_objects as go
+import json
+import random
+import math
+random.seed(42)
+# Simulate 20 requests with random actual lengths (exponential distribution)
+num_requests = 20
+max_seq_len = 512
+block_size = 16
+actual_lengths = [min(int(random.expovariate(1/80)) + 10, max_seq_len) for _ in range(num_requests)]
+# -----------------------------------------------------------------------
+# Method 1: Static Pre-allocation (allocate max_seq_len for every request)
+# -----------------------------------------------------------------------
+class StaticPreallocationKVCache:
+    def __init__(self, max_seq_len, num_requests):
+        self.max_seq_len = max_seq_len
+        self.total_slots = max_seq_len * num_requests
+        self.allocations = {}
+    def allocate(self, request_id, actual_len):
+        self.allocations[request_id] = {
+            "allocated": self.max_seq_len,
+            "used": actual_len
+        }
+    def utilization(self):
+        total_allocated = sum(v["allocated"] for v in self.allocations.values())
+        total_used = sum(v["used"] for v in self.allocations.values())
+        return total_used / total_allocated * 100
+# -----------------------------------------------------------------------
+# Method 2: Dynamic Allocation (allocate exact length but contiguous;
+#           external fragmentation modeled as 30% overhead on average)
+# -----------------------------------------------------------------------
+class DynamicContiguousKVCache:
+    def __init__(self):
+        self.allocations = {}
+        self.fragmentation_overhead = 0.30  # 30% external fragmentation
+    def allocate(self, request_id, actual_len):
+        # Allocate actual length, but external fragmentation wastes ~30% of pool
+        self.allocations[request_id] = {
+            "allocated": actual_len,
+            "used": actual_len
+        }
+    def utilization(self):
+        total_used = sum(v["used"] for v in self.allocations.values())
+        # External fragmentation: pool is 1/(1-0.30) larger than sum of allocations
+        effective_pool = total_used / (1 - self.fragmentation_overhead)
+        return total_used / effective_pool * 100
+# -----------------------------------------------------------------------
+# Method 3: vLLM PagedAttention (fixed blocks; internal frag <= block_size-1)
+# -----------------------------------------------------------------------
+class PagedAttentionKVCache:
+    def __init__(self, block_size, total_physical_blocks):
+        self.block_size = block_size
+        self.total_physical_blocks = total_physical_blocks
+        self.free_list = list(range(total_physical_blocks))
+        self.block_tables = {}  # request_id -> list of physical block ids
+    def allocate(self, request_id, actual_len):
+        num_blocks_needed = math.ceil(actual_len / self.block_size)
+        if len(self.free_list) < num_blocks_needed:
+            raise MemoryError("Out of physical blocks")
+        assigned = [self.free_list.pop(0) for _ in range(num_blocks_needed)]
+        self.block_tables[request_id] = {
+            "blocks": assigned,
+            "actual_len": actual_len,
+            "allocated_slots": num_blocks_needed * self.block_size
+        }
+    def free(self, request_id):
+        blocks = self.block_tables.pop(request_id)["blocks"]
+        self.free_list.extend(blocks)
+    def utilization(self):
+        total_allocated = sum(v["allocated_slots"] for v in self.block_tables.values())
+        total_used = sum(v["actual_len"] for v in self.block_tables.values())
+        return total_used / total_allocated * 100 if total_allocated > 0 else 0
+# -----------------------------------------------------------------------
+# Run simulation
+# -----------------------------------------------------------------------
+total_paged_blocks = sum(math.ceil(l / block_size) for l in actual_lengths) + 10
+static_cache = StaticPreallocationKVCache(max_seq_len, num_requests)
+dynamic_cache = DynamicContiguousKVCache()
+paged_cache = PagedAttentionKVCache(block_size, total_paged_blocks)
+util_static_series = []
+util_dynamic_series = []
+util_paged_series = []
+for i, length in enumerate(actual_lengths):
+    req_id = f"req_{i}"
+    static_cache.allocate(req_id, length)
+    dynamic_cache.allocate(req_id, length)
+    paged_cache.allocate(req_id, length)
+    util_static_series.append(round(static_cache.utilization(), 2))
+    util_dynamic_series.append(round(dynamic_cache.utilization(), 2))
+    util_paged_series.append(round(paged_cache.utilization(), 2))
+req_labels = [f"R{i+1}" for i in range(num_requests)]
+# Print summary for verification
+print(f"Final utilization - Static: {util_static_series[-1]:.1f}%  |  "
+      f"Dynamic: {util_dynamic_series[-1]:.1f}%  |  PagedAttention: {util_paged_series[-1]:.1f}%")
+print(f"Actual lengths sample: {actual_lengths[:5]}")
+# -----------------------------------------------------------------------
+# Chart 1: Utilization over requests (line chart)
+# -----------------------------------------------------------------------
+fig1 = go.Figure()
+fig1.add_scatter(x=req_labels, y=util_static_series, mode='lines+markers',
+                 name='Static Pre-allocation', line=dict(width=2))
+fig1.add_scatter(x=req_labels, y=util_dynamic_series, mode='lines+markers',
+                 name='Dynamic Contiguous', line=dict(width=2))
+fig1.add_scatter(x=req_labels, y=util_paged_series, mode='lines+markers',
+                 name='PagedAttention (vLLM)', line=dict(width=2.5))
+fig1.update_layout(
+    title={"text": "KV Cache Utilization as Requests Accumulate<br><span style='font-size:16px;font-weight:normal;'></br>Source: Simulation | vLLM PagedAttention maintains highest utilization</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.05, xanchor='center', x=0.5)
+)
+fig1.update_xaxes(title_text="Request Index")
+fig1.update_yaxes(title_text="Utilization (%)", range=[0, 105])
+fig1.show()
+# -----------------------------------------------------------------------
+# Chart 2: Final utilization bar chart + wasted memory breakdown
+# -----------------------------------------------------------------------
+methods = ["Static<br>Pre-allocation", "Dynamic<br>Contiguous", "PagedAttention<br>(vLLM)"]
+final_util = [util_static_series[-1], util_dynamic_series[-1], util_paged_series[-1]]
+final_waste = [100 - u for u in final_util]
+fig2 = go.Figure()
+fig2.add_bar(x=methods, y=final_util, name="Utilized (%)")
+fig2.add_bar(x=methods, y=final_waste, name="Wasted (%)")
+fig2.update_layout(
+    barmode='stack',
+    title={"text": "Final KV Cache Utilization vs Waste<br><span style='font-size:16px;font-weight:normal;'></br>Source: Simulation (20 reqs, exp. length dist.) | PagedAttention minimizes waste</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.05, xanchor='center', x=0.5)
+)
+fig2.update_xaxes(title_text="Allocation Method")
+fig2.update_yaxes(title_text="Memory (%)", range=[0, 100])
+fig2.show()
+# -----------------------------------------------------------------------
+# Chart 3: Per-request wasted tokens
+# -----------------------------------------------------------------------
+static_waste_per_req = [max_seq_len - l for l in actual_lengths]
+paged_waste_per_req = [math.ceil(l / block_size) * block_size - l for l in actual_lengths]
+fig3 = go.Figure()
+fig3.add_bar(x=req_labels, y=static_waste_per_req, name='Static Pre-alloc Waste')
+fig3.add_bar(x=req_labels, y=paged_waste_per_req, name='PagedAttention Waste')
+fig3.update_layout(
+    barmode='group',
+    title={"text": "Per-Request Wasted KV Slots<br><span style='font-size:16px;font-weight:normal;'></br>Source: Simulation | Static wastes up to 500 slots; paged wastes at most 15 (block_size-1)</span>"},
+    legend=dict(orientation='h', yanchor='bottom', y=1.05, xanchor='center', x=0.5)
+)
+fig3.update_xaxes(title_text="Request Index")
+fig3.update_yaxes(title_text="Wasted Slots")
+fig3.show()
+
+
+# In[ ]:
+
+
+
+

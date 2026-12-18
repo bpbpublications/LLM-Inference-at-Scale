@@ -1,0 +1,78 @@
+import numpy as np
+
+# ──────────────────────────────────────────────
+# FP32 weights — CASE B has an outlier (50.0)
+# ──────────────────────────────────────────────
+weights_normal  = np.array([0.5, -1.2, 3.1, -0.8, 2.4, -3.0, 0.1,  1.7], dtype=np.float32)
+weights_outlier = np.array([0.5, -1.2, 3.1, -0.8, 2.4, -3.0, 0.1, 50.0], dtype=np.float32)
+#                                                                    ^^^^
+#                                                              OUTLIER injected here
+
+b     = 8
+q_max = 2 ** (b - 1) - 1    # = 127
+
+# ──────────────────────────────────────────────
+# Core functions
+# ──────────────────────────────────────────────
+def quantize(x, q_max=127):
+    """Symmetric INT8 quantization."""
+    scale     = np.max(np.abs(x)) / q_max                          # scale dominated by outlier
+    quantized = np.clip(np.round(x / scale), -q_max, q_max).astype(np.int8)
+    return quantized, scale
+
+def dequantize(q, scale):
+    return q.astype(np.float32) * scale
+
+# ──────────────────────────────────────────────
+# Run both cases and compare
+# ──────────────────────────────────────────────
+def run_demo(weights, label):
+    print("=" * 62)
+    print(f"  {label}")
+    print("=" * 62)
+    print(f"  Values : {weights}\n")
+
+    # STEP 1 — Scale Factor
+    scale = np.max(np.abs(weights)) / q_max
+    print(f"  STEP 1 — Scale")
+    print(f"    max(|weights|) = {np.max(np.abs(weights)):.4f}")
+    print(f"    scale          = {scale:.6f}  ← larger = coarser buckets\n")
+
+    # STEP 2 — Quantize
+    weights_q, scale = quantize(weights)
+    print(f"  STEP 2 — Quantize (FP32 → INT8)")
+    print(f"    {weights_q}\n")
+
+    # STEP 3 — Dequantize
+    weights_deq = dequantize(weights_q, scale)
+    print(f"  STEP 3 — Dequantize (INT8 → FP32 approx)")
+    print(f"    {np.round(weights_deq, 4)}\n")
+
+    # STEP 4 — Error Table
+    abs_error = np.abs(weights - weights_deq)
+    print(f"  STEP 4 — Error Analysis")
+    print(f"  {'Original':>10}  {'INT8':>6}  {'Recovered':>10}  {'AbsError':>10}  Note")
+    print(f"  {'-'*62}")
+    for orig, q, rec, err in zip(weights, weights_q, weights_deq, abs_error):
+        note = "← OUTLIER ⚠️ " if abs(orig) >= 10 else (
+               "← CRUSHED ❌ " if err > 0.05 else "")
+        print(f"  {orig:>10.4f}  {int(q):>6}  {rec:>10.4f}  {err:>10.6f}  {note}")
+
+    print(f"\n  MAE : {np.mean(abs_error):.6f}  |  Max Error : {np.max(abs_error):.6f}\n")
+    return abs_error
+
+err_normal  = run_demo(weights_normal,  "CASE A — No Outlier")
+err_outlier = run_demo(weights_outlier, "CASE B — With Outlier  (50.0 injected)")
+
+# ──────────────────────────────────────────────
+# STEP 5 — Side-by-side degradation summary
+# ──────────────────────────────────────────────
+print("=" * 62)
+print("  IMPACT SUMMARY — How much worse does each weight get?")
+print("=" * 62)
+print(f"  {'Weight':>8}  {'No Outlier':>12}  {'Outlier':>12}  {'Degradation':>12}")
+print(f"  {'-'*52}")
+for orig, en, eo in zip(weights_normal, err_normal, err_outlier[:-1]):
+    deg = eo / en if en > 1e-9 else float('inf')
+    flag = " ⚠️  worse" if deg > 2 else ""
+    print(f"  {orig:>8.4f}  {en:>12.6f}  {eo:>12.6f}  {deg:>10.1f}×{flag}")

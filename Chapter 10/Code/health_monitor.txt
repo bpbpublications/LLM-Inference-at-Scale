@@ -1,0 +1,80 @@
+# gateway/health_monitor.py
+import asyncio
+import time
+import httpx
+from enum import Enum
+from dataclasses import dataclass
+from typing import Dict, Callable, Awaitable
+
+class HealthState(Enum):
+    HEALTHY = "healthy"
+    DEGRADED = "degraded"
+    UNHEALTHY = "unhealthy"
+
+@dataclass
+class BackendHealth:
+    backend_id: str
+    state: HealthState = HealthState.HEALTHY
+    last_check_time: float = 0.0
+    consecutive_failures: int = 0
+    last_latency_ms: float = 0.0
+    last_error: str = ""
+
+class HealthMonitor:
+    def __init__(
+        self,
+        backends,
+        on_state_change: Callable[[str, HealthState], Awaitable[None]],
+        probe_interval_seconds: float = 10.0,
+    ):
+        self.backends = backends
+        self.on_state_change = on_state_change
+        self.probe_interval = probe_interval_seconds
+        self.health: Dict[str, BackendHealth] = {
+            b.id: BackendHealth(backend_id=b.id) for b in backends
+        }
+
+    async def run(self):
+        while True:
+            await asyncio.gather(
+                *[self._probe_backend(backend) for backend in self.backends]
+            )
+            await asyncio.sleep(self.probe_interval)
+
+    async def _probe_backend(self, backend):
+        health = self.health[backend.id]
+        probe_start = time.monotonic()
+
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.get(f"{backend.url}/health")
+                resp.raise_for_status()
+                latency_ms = (time.monotonic() - probe_start) * 1000
+                health.last_latency_ms = latency_ms
+                health.consecutive_failures = 0
+                health.last_check_time = time.monotonic()
+
+                # Determine state based on latency
+                if latency_ms < 2000:
+                    new_state = HealthState.HEALTHY
+                elif latency_ms < 8000:
+                    new_state = HealthState.DEGRADED
+                else:
+                    new_state = HealthState.UNHEALTHY
+
+        except Exception as exc:
+            health.consecutive_failures += 1
+            health.last_error = str(exc)
+            health.last_check_time = time.monotonic()
+
+            if health.consecutive_failures >= 3:
+                new_state = HealthState.UNHEALTHY
+            elif health.consecutive_failures >= 1:
+                new_state = HealthState.DEGRADED
+            else:
+                new_state = HealthState.HEALTHY
+
+        if new_state != health.state:
+            health.state = new_state
+            await self.on_state_change(backend.id, new_state)
+

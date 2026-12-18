@@ -1,0 +1,67 @@
+# gateway/tracer.py
+import time
+import logging
+import json
+from dataclasses import dataclass, field
+from typing import Optional, Dict, Any
+
+logger = logging.getLogger("ai.gateway.tracer")
+logger.setLevel(logging.INFO)
+
+handler = logging.StreamHandler()
+handler.setFormatter(logging.Formatter("%(message)s"))
+logger.addHandler(handler)
+
+@dataclass
+class TraceSpan:
+    request_id: str
+    tenant_id: str
+    backend_id: str
+    start_time: float = field(default_factory=time.monotonic)
+    end_time: Optional[float] = None
+    success: Optional[bool] = None
+    tokens: int = 0
+    error: Optional[str] = None
+    attributes: Dict[str, Any] = field(default_factory=dict)
+
+class RequestTracer:
+    def start_span(
+        self, request_id: str, tenant_id: str, backend_id: str, **attributes
+    ) -> TraceSpan:
+        span = TraceSpan(
+            request_id=request_id,
+            tenant_id=tenant_id,
+            backend_id=backend_id,
+            attributes=attributes,
+        )
+        return span
+
+    def finish_span(
+        self,
+        span: TraceSpan,
+        success: bool,
+        tokens: int = 0,
+        error: Optional[str] = None,
+    ):
+        span.end_time = time.monotonic()
+        span.success = success
+        span.tokens = tokens
+        span.error = error
+
+        duration_ms = (span.end_time - span.start_time) * 1000
+
+        record = {
+            "request_id": span.request_id,
+            "tenant_id": span.tenant_id,
+            "backend_id": span.backend_id,
+            "duration_ms": round(duration_ms, 2),
+            "success": success,
+            "tokens": tokens,
+        }
+        if error:
+            record["error"] = error
+        if span.attributes:
+            record.update(span.attributes)
+
+        logger.info(json.dumps(record))
+

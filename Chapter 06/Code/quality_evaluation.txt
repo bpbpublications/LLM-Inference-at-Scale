@@ -1,0 +1,569 @@
+# quality_evaluation.py
+"""
+Evaluate quality degradation from KV cache quantization.
+Measures: perplexity, token-level accuracy, ROUGE, and attention divergence.
+
+Requirements:
+    pip install torch transformers datasets numpy rouge-score
+
+Usage:
+    python quality_evaluation.py --model "gpt2" --mode full
+    python quality_evaluation.py --model "gpt2" --mode perplexity
+"""
+
+import torch
+import torch.nn.functional as F
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from datasets import load_dataset
+from typing import Dict, List, Optional
+import numpy as np
+import math
+import argparse
+import json
+import os
+from copy import deepcopy
+
+
+# ─────────────────────────────────────────────────────────────
+# 1. PERPLEXITY
+# ─────────────────────────────────────────────────────────────
+
+def compute_perplexity(
+    model,
+    tokenizer,
+    texts: List[str],
+    max_length: int = 512,
+    stride: int = 256,
+    device: str = "cuda",
+) -> float:
+    """
+    Compute perplexity using sliding window over long texts.
+    Standard evaluation metric for language model quality.
+    """
+    encodings = tokenizer("\n\n".join(texts), return_tensors="pt")
+    input_ids = encodings.input_ids.to(device)
+
+    nlls = []
+    prev_end_loc = 0
+    seq_len = input_ids.size(1)
+
+    for begin_loc in range(0, seq_len, stride):
+        end_loc   = min(begin_loc + max_length, seq_len)
+        trg_len   = end_loc - prev_end_loc
+        input_chunk = input_ids[:, begin_loc:end_loc]
+        target_ids  = input_chunk.clone()
+        target_ids[:, :-trg_len] = -100  # mask context tokens
+
+        with torch.no_grad():
+            outputs = model(input_chunk, labels=target_ids)
+            neg_log_likelihood = outputs.loss * trg_len
+
+        nlls.append(neg_log_likelihood)
+        prev_end_loc = end_loc
+
+        if end_loc == seq_len:
+            break
+
+    ppl = torch.exp(torch.stack(nlls).sum() / end_loc)
+    return ppl.item()
+
+
+# ─────────────────────────────────────────────────────────────
+# 2. ATTENTION DIVERGENCE
+# ─────────────────────────────────────────────────────────────
+
+def measure_attention_divergence(
+    attn_fp16: torch.Tensor,
+    attn_quant: torch.Tensor,
+) -> Dict[str, float]:
+    """
+    Measure divergence between FP16 and quantized attention weights.
+
+    Args:
+        attn_fp16:  Attention weights from FP16 cache  (B, H, T_q, T_kv)
+        attn_quant: Attention weights from quantized cache
+
+    Returns:
+        Dict of divergence metrics
+    """
+    eps = 1e-8
+    p = attn_fp16.clamp(min=eps)
+    q = attn_quant.clamp(min=eps)
+
+    # KL divergence
+    kl_div = (p * (p / q).log()).sum(dim=-1).mean().item()
+
+    # L1 distance
+    l1 = (attn_fp16 - attn_quant).abs().mean().item()
+
+    # Top-k token overlap
+    k = min(10, attn_fp16.shape[-1])
+    topk_fp16  = attn_fp16.topk(k, dim=-1).indices
+    topk_quant = attn_quant.topk(k, dim=-1).indices
+
+    overlap = sum(
+        len(set(topk_fp16[..., i].tolist()) & set(topk_quant[..., i].tolist()))
+        for i in range(attn_fp16.shape[0])
+    )
+    total = attn_fp16.shape[0] * k
+
+    return {
+        "kl_divergence": kl_div,
+        "l1_distance":   l1,
+        "topk_overlap":  overlap / total,
+    }
+
+
+# ─────────────────────────────────────────────────────────────
+# 3. SIMULATED INT8 QUANTIZATION (no bitsandbytes required)
+# ─────────────────────────────────────────────────────────────
+
+def quantize_model_weights_int8(model) -> torch.nn.Module:
+    """
+    Simulate INT8 quantization by rounding weights to 8-bit precision.
+    Mimics KV-cache quantization noise without requiring bitsandbytes.
+    Works on CPU or CUDA.
+    """
+    q_model = deepcopy(model)
+    with torch.no_grad():
+        for name, param in q_model.named_parameters():
+            if param.dtype in (torch.float16, torch.float32, torch.bfloat16):
+                fp = param.data.float()
+                # Per-tensor symmetric INT8 quantization
+                scale = fp.abs().max() / 127.0
+                if scale == 0:
+                    continue
+                q = (fp / scale).round().clamp(-128, 127)
+                param.data = (q * scale).to(param.dtype)
+    return q_model
+
+
+# ─────────────────────────────────────────────────────────────
+# 4. MAIN EVALUATOR CLASS
+# ─────────────────────────────────────────────────────────────
+
+class QuantizationQualityEvaluator:
+    """
+    Comprehensive quality evaluator for KV cache quantization.
+    Compares baseline (FP16) vs quantized model outputs.
+    """
+
+    def __init__(
+        self,
+        baseline_model,
+        quantized_model,
+        tokenizer,
+        device: str = "cuda",
+    ):
+        self.baseline  = baseline_model
+        self.quantized = quantized_model
+        self.tokenizer = tokenizer
+        self.device    = device
+
+    # ── 4a. Perplexity ──────────────────────────────────────
+
+    def evaluate_perplexity_delta(
+        self,
+        test_texts: List[str],
+        max_length: int = 512,
+    ) -> Dict[str, float]:
+        """Measure perplexity degradation from quantization."""
+        print("  Computing baseline (FP16) perplexity...")
+        ppl_base = compute_perplexity(
+            self.baseline, self.tokenizer, test_texts,
+            max_length, device=self.device
+        )
+
+        print("  Computing quantized model perplexity...")
+        ppl_quant = compute_perplexity(
+            self.quantized, self.tokenizer, test_texts,
+            max_length, device=self.device
+        )
+
+        return {
+            "perplexity_baseline":  ppl_base,
+            "perplexity_quantized": ppl_quant,
+            "perplexity_delta":     ppl_quant - ppl_base,
+            "perplexity_ratio":     ppl_quant / ppl_base,
+            "degradation_percent":  (ppl_quant / ppl_base - 1) * 100,
+        }
+
+    # ── 4b. Generation quality ───────────────────────────────
+
+    def evaluate_generation_quality(
+        self,
+        prompts: List[str],
+        max_new_tokens: int = 64,
+    ) -> Dict[str, float]:
+        """
+        Compare generated text quality using greedy decoding.
+        Measures token-level agreement rate between models.
+        """
+        agreements = []
+
+        for i, prompt in enumerate(prompts):
+            print(f"  Generation prompt {i+1}/{len(prompts)}...")
+            inputs = self.tokenizer(prompt, return_tensors="pt").to(self.device)
+
+            with torch.no_grad():
+                out_base = self.baseline.generate(
+                    **inputs, max_new_tokens=max_new_tokens, do_sample=False
+                )
+                out_quant = self.quantized.generate(
+                    **inputs, max_new_tokens=max_new_tokens, do_sample=False
+                )
+
+            min_len = min(out_base.shape[1], out_quant.shape[1])
+            agree   = (out_base[0, :min_len] == out_quant[0, :min_len]).float().mean().item()
+            agreements.append(agree)
+
+            # Print sample outputs for inspection
+            base_text  = self.tokenizer.decode(out_base[0],  skip_special_tokens=True)
+            quant_text = self.tokenizer.decode(out_quant[0], skip_special_tokens=True)
+            print(f"    [FP16 ] {base_text[:80]}...")
+            print(f"    [INT8 ] {quant_text[:80]}...")
+            print(f"    Token agreement: {agree:.2%}")
+
+        return {
+            "token_agreement_mean": float(np.mean(agreements)),
+            "token_agreement_std":  float(np.std(agreements)),
+            "token_agreement_min":  float(np.min(agreements)),
+        }
+
+    # ── 4c. Attention divergence ─────────────────────────────
+
+    def evaluate_attention_divergence(
+        self,
+        sample_texts: List[str],
+        num_samples: int = 3,
+    ) -> Dict[str, float]:
+        """
+        Compare attention maps between FP16 and quantized model.
+        Requires output_attentions=True support in model.
+        """
+        all_metrics = []
+
+        for text in sample_texts[:num_samples]:
+            inputs = self.tokenizer(
+                text, return_tensors="pt", truncation=True, max_length=128
+            ).to(self.device)
+
+            with torch.no_grad():
+                out_base  = self.baseline(**inputs,  output_attentions=True)
+                out_quant = self.quantized(**inputs, output_attentions=True)
+
+            # Average over all layers
+            for layer_idx in range(len(out_base.attentions)):
+                attn_b = out_base.attentions[layer_idx].float()
+                attn_q = out_quant.attentions[layer_idx].float()
+                metrics = measure_attention_divergence(attn_b, attn_q)
+                all_metrics.append(metrics)
+
+        # Average across layers and samples
+        return {
+            k: float(np.mean([m[k] for m in all_metrics]))
+            for k in all_metrics[0]
+        }
+
+    # ── 4d. Full pipeline ────────────────────────────────────
+
+    def run_full_evaluation(
+        self,
+        test_texts: List[str],
+        prompts: List[str],
+        threshold_ppl_delta: float = 0.5,
+        threshold_agreement: float = 0.90,
+        eval_attention: bool = True,
+    ) -> Dict:
+        """
+        Run comprehensive evaluation and flag quality risks.
+
+        Args:
+            threshold_ppl_delta: Max acceptable perplexity increase
+            threshold_agreement: Min token agreement fraction
+            eval_attention:      Whether to run attention divergence (slower)
+
+        Returns:
+            Full evaluation report with PASS/FAIL flags
+        """
+        print("\n" + "="*60)
+        print("   KV Cache Quantization — Quality Evaluation")
+        print("="*60)
+
+        # Perplexity
+        print("\n[1/3] Perplexity Evaluation")
+        ppl_results = self.evaluate_perplexity_delta(test_texts)
+
+        # Generation quality
+        print("\n[2/3] Generation Quality")
+        gen_results = self.evaluate_generation_quality(prompts)
+
+        # Attention divergence (optional)
+        attn_results = {}
+        if eval_attention:
+            print("\n[3/3] Attention Divergence")
+            try:
+                attn_results = self.evaluate_attention_divergence(test_texts)
+            except Exception as e:
+                print(f"  Skipped (model may not support output_attentions): {e}")
+
+        # Risk flags
+        ppl_risk = ppl_results["perplexity_delta"] > threshold_ppl_delta
+        gen_risk = gen_results["token_agreement_mean"] < threshold_agreement
+
+        report = {
+            **ppl_results,
+            **gen_results,
+            **{f"attn_{k}": v for k, v in attn_results.items()},
+            "ppl_risk_flag":  ppl_risk,
+            "gen_risk_flag":  gen_risk,
+            "overall_pass":   not (ppl_risk or gen_risk),
+        }
+
+        # Summary
+        print("\n" + "="*60)
+        print("   RESULTS SUMMARY")
+        print("="*60)
+        print(f"  Baseline Perplexity    : {ppl_results['perplexity_baseline']:.4f}")
+        print(f"  Quantized Perplexity   : {ppl_results['perplexity_quantized']:.4f}")
+        print(f"  Perplexity Delta       : +{ppl_results['perplexity_delta']:.4f}  "
+              f"({'⚠  FAIL' if ppl_risk else '✓  PASS'})")
+        print(f"  Degradation            : {ppl_results['degradation_percent']:.2f}%")
+        print(f"  Token Agreement (mean) : {gen_results['token_agreement_mean']:.2%}  "
+              f"({'⚠  FAIL' if gen_risk else '✓  PASS'})")
+        print(f"  Token Agreement (min)  : {gen_results['token_agreement_min']:.2%}")
+        if attn_results:
+            print(f"  Attn KL Divergence     : {attn_results.get('kl_divergence', 0):.6f}")
+            print(f"  Attn L1 Distance       : {attn_results.get('l1_distance', 0):.6f}")
+            print(f"  Attn Top-k Overlap     : {attn_results.get('topk_overlap', 0):.2%}")
+        print("-"*60)
+        status = "✓  PASS — Safe to deploy" if report["overall_pass"] else "⚠  FAIL — Review quantization config"
+        print(f"  OVERALL STATUS         : {status}")
+        print("="*60)
+
+        return report
+
+
+# ─────────────────────────────────────────────────────────────
+# 5. DATASET HELPERS
+# ─────────────────────────────────────────────────────────────
+
+def load_wikitext_samples(num_samples: int = 20) -> List[str]:
+    """Load WikiText-2 test split for perplexity evaluation."""
+    try:
+        dataset = load_dataset("wikitext", "wikitext-2-raw-v1", split="test")
+        texts = [t for t in dataset["text"] if len(t.strip()) > 50]
+        return texts[:num_samples]
+    except Exception:
+        print("  Could not load WikiText. Using built-in fallback texts.")
+        return FALLBACK_TEXTS
+
+
+FALLBACK_TEXTS = [
+    "The transformer architecture revolutionized natural language processing by introducing "
+    "the self-attention mechanism, allowing models to weigh the importance of different words "
+    "in a sequence when making predictions.",
+
+    "Quantization is a model compression technique that reduces the precision of weights and "
+    "activations from 32-bit floating point to lower bit representations such as 8-bit integers, "
+    "significantly reducing memory footprint and inference latency.",
+
+    "The key-value cache in transformer models stores intermediate attention computations to "
+    "avoid redundant calculations during autoregressive generation, trading memory for speed.",
+
+    "Large language models have demonstrated remarkable capabilities in reasoning, code generation, "
+    "mathematical problem solving, and creative writing, emerging from training on vast corpora.",
+
+    "Perplexity measures how well a probability model predicts a sample. A lower perplexity "
+    "indicates the model assigns higher probability to the test data, reflecting better fit.",
+]
+
+FALLBACK_PROMPTS = [
+    "The capital of France is",
+    "In machine learning, gradient descent is",
+    "The transformer model architecture consists of",
+]
+
+
+# ─────────────────────────────────────────────────────────────
+# 6. MAIN ENTRY POINT
+# ─────────────────────────────────────────────────────────────
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="KV Cache Quantization Quality Evaluator")
+    parser.add_argument("--model",      type=str, default="gpt2",
+                        help="HuggingFace model name or path (default: gpt2)")
+    parser.add_argument("--mode",       type=str, default="full",
+                        choices=["full", "perplexity", "generation", "attention"],
+                        help="Evaluation mode")
+    parser.add_argument("--device",     type=str, default="auto",
+                        help="Device: cuda / cpu / auto")
+    parser.add_argument("--max_length", type=int, default=512,
+                        help="Max token length for perplexity sliding window")
+    parser.add_argument("--max_new_tokens", type=int, default=64,
+                        help="Max new tokens for generation evaluation")
+    parser.add_argument("--num_texts",  type=int, default=10,
+                        help="Number of WikiText samples to use")
+    parser.add_argument("--ppl_threshold",  type=float, default=0.5,
+                        help="Max acceptable perplexity increase")
+    parser.add_argument("--agree_threshold", type=float, default=0.90,
+                        help="Min token agreement fraction (0-1)")
+    parser.add_argument("--output",     type=str, default=None,
+                        help="Save JSON report to this path")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+
+    # Device selection
+    if args.device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    else:
+        device = args.device
+    print(f"\nUsing device: {device}")
+
+    # Load tokenizer + baseline model
+    print(f"Loading model: {args.model}")
+    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    baseline_model = AutoModelForCausalLM.from_pretrained(
+        args.model,
+        torch_dtype=torch.float32 if device == "cpu" else torch.float16,
+    ).to(device).eval()
+
+    # Build quantized model (simulated INT8)
+    print("Simulating INT8 quantization...")
+    quantized_model = quantize_model_weights_int8(baseline_model)
+    quantized_model = quantized_model.to(device).eval()
+
+    # Load test data
+    print(f"Loading {args.num_texts} test samples...")
+    test_texts = load_wikitext_samples(args.num_texts)
+    prompts    = FALLBACK_PROMPTS
+
+    # Build evaluator
+    evaluator = QuantizationQualityEvaluator(
+        baseline_model=baseline_model,
+        quantized_model=quantized_model,
+        tokenizer=tokenizer,
+        device=device,
+    )
+
+    # Run selected mode
+    if args.mode == "perplexity":
+        print("\n[Running perplexity evaluation only]")
+        report = evaluator.evaluate_perplexity_delta(test_texts, args.max_length)
+
+    elif args.mode == "generation":
+        print("\n[Running generation quality only]")
+        report = evaluator.evaluate_generation_quality(prompts, args.max_new_tokens)
+
+    elif args.mode == "attention":
+        print("\n[Running attention divergence only]")
+        report = evaluator.evaluate_attention_divergence(test_texts)
+
+    else:  # full
+        report = evaluator.run_full_evaluation(
+            test_texts=test_texts,
+            prompts=prompts,
+            threshold_ppl_delta=args.ppl_threshold,
+            threshold_agreement=args.agree_threshold,
+            eval_attention=True,
+        )
+
+    # Save report
+    if args.output:
+        with open(args.output, "w") as f:
+            json.dump(report, f, indent=2)
+        print(f"\nReport saved to: {args.output}")
+    else:
+        print("\nFull report (JSON):")
+        print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()
+
+
+''' L40S GPU Server
+
+python quality_evaluation.py --model gpt2 --mode full
+
+Using device: cuda
+Loading model: gpt2
+`torch_dtype` is deprecated! Use `dtype` instead!
+Simulating INT8 quantization...
+Loading 10 test samples...
+README.md: 10.5kB [00:00, 41.8MB/s]
+wikitext-2-raw-v1/test-00000-of-00001.pa(…): 100%|█| 733k/733k [00:00<00:
+wikitext-2-raw-v1/train-00000-of-00001.p(…): 100%|█| 6.36M/6.36M [00:00<0
+wikitext-2-raw-v1/validation-00000-of-00(…): 100%|█| 657k/657k [00:00<00:
+Generating test split: 100%|█| 4358/4358 [00:00<00:00, 90723.89 examples/
+Generating train split: 100%|█| 36718/36718 [00:00<00:00, 1135807.82 exam
+Generating validation split: 100%|█| 3760/3760 [00:00<00:00, 933557.27 ex
+
+============================================================
+   KV Cache Quantization — Quality Evaluation
+============================================================
+
+[1/3] Perplexity Evaluation
+  Computing baseline (FP16) perplexity...
+Token indices sequence length is longer than the specified maximum sequence length for this model (1729 > 1024). Running this sequence through the model will result in indexing errors
+`loss_type=None` was set in the config but it is unrecognized. Using the default loss: `ForCausalLMLoss`.
+  Computing quantized model perplexity...
+
+[2/3] Generation Quality
+  Generation prompt 1/3...
+Setting `pad_token_id` to `eos_token_id`:50256 for open-end generation.
+Setting `pad_token_id` to `eos_token_id`:50256 for open-end generation.
+    [FP16 ] The capital of France is the capital of the French Republic, and the capital of ...
+    [INT8 ] The capital of France is now home to more than 100,000 refugees, according to th...
+    Token agreement: 8.70%
+  Generation prompt 2/3...
+Setting `pad_token_id` to `eos_token_id`:50256 for open-end generation.
+Setting `pad_token_id` to `eos_token_id`:50256 for open-end generation.
+    [FP16 ] In machine learning, gradient descent is a technique that allows you to build a ...
+    [INT8 ] In machine learning, gradient descent is a technique that allows you to create a...
+    Token agreement: 25.35%
+  Generation prompt 3/3...
+Setting `pad_token_id` to `eos_token_id`:50256 for open-end generation.
+Setting `pad_token_id` to `eos_token_id`:50256 for open-end generation.
+    [FP16 ] The transformer model architecture consists of a single transformer, a single tr...
+    [INT8 ] The transformer model architecture consists of two components, one for each tran...
+    Token agreement: 21.43%
+
+[3/3] Attention Divergence
+  Skipped (model may not support output_attentions): 'NoneType' object has no attribute 'float'
+
+============================================================
+   RESULTS SUMMARY
+============================================================
+  Baseline Perplexity    : 33.3233
+  Quantized Perplexity   : 39.0041
+  Perplexity Delta       : +5.6809  (⚠  FAIL)
+  Degradation            : 17.05%
+  Token Agreement (mean) : 18.49%  (⚠  FAIL)
+  Token Agreement (min)  : 8.70%
+------------------------------------------------------------
+  OVERALL STATUS         : ⚠  FAIL — Review quantization config
+============================================================
+
+Full report (JSON):
+{
+  "perplexity_baseline": 33.3232536315918,
+  "perplexity_quantized": 39.00411605834961,
+  "perplexity_delta": 5.6808624267578125,
+  "perplexity_ratio": 1.1704774236502562,
+  "degradation_percent": 17.04774236502562,
+  "token_agreement_mean": 0.18492111812035242,
+  "token_agreement_std": 0.07109922872318732,
+  "token_agreement_min": 0.08695652335882187,
+  "ppl_risk_flag": true,
+  "gen_risk_flag": true,
+  "overall_pass": false
+}
+'''
+

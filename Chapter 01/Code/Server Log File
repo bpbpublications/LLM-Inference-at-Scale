@@ -1,0 +1,198 @@
+⚡ \~ **vllm serve meta-llama/Llama-3.2-1B \--api-key token-abc123   \--chat-template ./tool\_chat\_template\_llama3.1\_json.jinja**   
+(APIServer pid=324144) INFO 12-25 13:28:34 \[api\_server.py:1351\] vLLM API server version 0.13.0  
+(APIServer pid=324144) INFO 12-25 13:28:34 \[utils.py:253\] non-default args: {'model\_tag': 'meta-llama/Llama-3.2-1B', 'api\_key': \['token-abc123'\], 'chat\_template': './tool\_chat\_template\_llama3.1\_json.jinja', 'model': 'meta-llama/Llama-3.2-1B'}  
+(APIServer pid=324144) INFO 12-25 13:28:35 \[model.py:514\] Resolved architecture: LlamaForCausalLM  
+(APIServer pid=324144) INFO 12-25 13:28:35 \[model.py:1661\] Using max model len 131072  
+(APIServer pid=324144) INFO 12-25 13:28:36 \[scheduler.py:230\] Chunked prefill is enabled with max\_num\_batched\_tokens=2048.  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:44 \[core.py:93\] Initializing a V1 LLM engine (v0.13.0) with config: model='meta-llama/Llama-3.2-1B', speculative\_config=None, tokenizer='meta-llama/Llama-3.2-1B', skip\_tokenizer\_init=False, tokenizer\_mode=auto, revision=None, tokenizer\_revision=None, trust\_remote\_code=False, dtype=torch.bfloat16, max\_seq\_len=131072, download\_dir=None, load\_format=auto, tensor\_parallel\_size=1, pipeline\_parallel\_size=1, data\_parallel\_size=1, disable\_custom\_all\_reduce=False, quantization=None, enforce\_eager=False, kv\_cache\_dtype=auto, device\_config=cuda, structured\_outputs\_config=StructuredOutputsConfig(backend='auto', disable\_fallback=False, disable\_any\_whitespace=False, disable\_additional\_properties=False, reasoning\_parser='', reasoning\_parser\_plugin='', enable\_in\_reasoning=False), observability\_config=ObservabilityConfig(show\_hidden\_metrics\_for\_version=None, otlp\_traces\_endpoint=None, collect\_detailed\_traces=None, kv\_cache\_metrics=False, kv\_cache\_metrics\_sample=0.01, cudagraph\_metrics=False, enable\_layerwise\_nvtx\_tracing=False), seed=0, served\_model\_name=meta-llama/Llama-3.2-1B, enable\_prefix\_caching=True, enable\_chunked\_prefill=True, pooler\_config=None, compilation\_config={'level': None, 'mode': \<CompilationMode.VLLM\_COMPILE: 3\>, 'debug\_dump\_path': None, 'cache\_dir': '', 'compile\_cache\_save\_format': 'binary', 'backend': 'inductor', 'custom\_ops': \['none'\], 'splitting\_ops': \['vllm::unified\_attention', 'vllm::unified\_attention\_with\_output', 'vllm::unified\_mla\_attention', 'vllm::unified\_mla\_attention\_with\_output', 'vllm::mamba\_mixer2', 'vllm::mamba\_mixer', 'vllm::short\_conv', 'vllm::linear\_attention', 'vllm::plamo2\_mamba\_mixer', 'vllm::gdn\_attention\_core', 'vllm::kda\_attention', 'vllm::sparse\_attn\_indexer'\], 'compile\_mm\_encoder': False, 'compile\_sizes': \[\], 'compile\_ranges\_split\_points': \[2048\], 'inductor\_compile\_config': {'enable\_auto\_functionalized\_v2': False, 'combo\_kernels': True, 'benchmark\_combo\_kernel': True}, 'inductor\_passes': {}, 'cudagraph\_mode': \<CUDAGraphMode.FULL\_AND\_PIECEWISE: (2, 1)\>, 'cudagraph\_num\_of\_warmups': 1, 'cudagraph\_capture\_sizes': \[1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272, 288, 304, 320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512\], 'cudagraph\_copy\_inputs': False, 'cudagraph\_specialize\_lora': True, 'use\_inductor\_graph\_partition': False, 'pass\_config': {'fuse\_norm\_quant': False, 'fuse\_act\_quant': False, 'fuse\_attn\_quant': False, 'eliminate\_noops': True, 'enable\_sp': False, 'fuse\_gemm\_comms': False, 'fuse\_allreduce\_rms': False}, 'max\_cudagraph\_capture\_size': 512, 'dynamic\_shapes\_config': {'type': \<DynamicShapesType.BACKED: 'backed'\>, 'evaluate\_guards': False}, 'local\_cache\_dir': None}  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:45 \[parallel\_state.py:1203\] world\_size=1 rank=0 local\_rank=0 distributed\_init\_method=tcp://10.0.1.28:50631 backend=nccl  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:45 \[parallel\_state.py:1411\] rank 0 in world size 1 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, EP rank 0  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:45 \[gpu\_model\_runner.py:3562\] Starting to load model meta-llama/Llama-3.2-1B...  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:45 \[cuda.py:351\] Using FLASH\_ATTN attention backend out of potential backends: ('FLASH\_ATTN', 'FLASHINFER', 'TRITON\_ATTN', 'FLEX\_ATTENTION')  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:46 \[weight\_utils.py:527\] No model.safetensors.index.json found in remote.  
+Loading safetensors checkpoint shards:   0% Completed | 0/1 \[00:00\<?, ?it/s\]  
+Loading safetensors checkpoint shards: 100% Completed | 1/1 \[00:00\<00:00,  2.86it/s\]  
+Loading safetensors checkpoint shards: 100% Completed | 1/1 \[00:00\<00:00,  2.86it/s\]  
+(EngineCore\_DP0 pid=324536)   
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:47 \[default\_loader.py:308\] Loading weights took 0.40 seconds  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:47 \[gpu\_model\_runner.py:3659\] Model loading took 2.3185 GiB memory and 1.452404 seconds  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:51 \[backends.py:643\] Using cache directory: /home/zeus/.cache/vllm/torch\_compile\_cache/dd19b78f29/rank\_0\_0/backbone for vLLM's torch.compile  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:51 \[backends.py:703\] Dynamo bytecode transform time: 3.38 s  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:53 \[backends.py:226\] Directly load the compiled graph(s) for compile range (1, 2048\) from the cache, took 0.433 s  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:53 \[monitor.py:34\] torch.compile takes 3.81 s in total  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:54 \[gpu\_worker.py:375\] Available KV cache memory: 36.53 GiB  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:54 \[kv\_cache\_utils.py:1291\] GPU KV cache size: 1,197,120 tokens  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:54 \[kv\_cache\_utils.py:1296\] Maximum concurrency for 131,072 tokens per request: 9.13x  
+Capturing CUDA graphs (mixed prefill-decode, PIECEWISE): 100%|████████████████████████████████████████████████████| 51/51 \[00:00\<00:00, 57.55it/s\]  
+Capturing CUDA graphs (decode, FULL): 100%|███████████████████████████████████████████████████████████████████████| 35/35 \[00:00\<00:00, 58.00it/s\]  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:56 \[gpu\_model\_runner.py:4587\] Graph capturing finished in 2 secs, took 0.32 GiB  
+(EngineCore\_DP0 pid=324536) INFO 12-25 13:28:56 \[core.py:259\] init engine (profile, create kv cache, warmup model) took 9.14 seconds  
+(APIServer pid=324144) INFO 12-25 13:28:58 \[api\_server.py:1099\] Supported tasks: \['generate'\]  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] Using supplied chat template: {{- bos\_token }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- if custom\_tools is defined %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- set tools \= custom\_tools %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- if not tools\_in\_user\_message is defined %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {\#- Llama 3.1 doesn't pass all tests if the tools are in the system prompt \#}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- set tools\_in\_user\_message \= true %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- if not date\_string is defined %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- if strftime\_now is defined %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- set date\_string \= strftime\_now("%d %b %Y") %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- else %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- set date\_string \= "26 Jul 2024" %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- if not tools is defined %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- set tools \= none %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]   
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {\#- This block extracts the system message, so we can slot it into the right place. \#}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- if messages\[0\]\['role'\] \== 'system' %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- if messages\[0\]\['content'\] is string %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- set system\_message \= messages\[0\]\['content'\]|trim %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- else %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- set system\_message \= messages\[0\]\['content'\]\[0\]\['text'\]|trim %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- set messages \= messages\[1:\] %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- else %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- if tools is not none %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- set system\_message \= "You are a helpful assistant with tool calling capabilities. Only reply with a tool call if the function exists in the library provided by the user. If it doesn't exist, just reply directly in natural language. When you receive a tool call response, use the output to format an answer to the original user question." %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- else %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- set system\_message \= "" %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]   
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {\#- System message \#}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {{- "\<|start\_header\_id|\>system\<|end\_header\_id|\>\\n\\n" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- if tools is not none %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {{- "Environment: ipython\\n" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {{- "Cutting Knowledge Date: December 2023\\n" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {{- "Today Date: " \+ date\_string \+ "\\n\\n" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- if tools is not none and not tools\_in\_user\_message %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {{- "You have access to the following functions. To call a function, please respond with JSON for a function call. " }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {{- 'Respond in the format {"name": function name, "parameters": dictionary of argument name and its value}. ' }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {{- "Do not use variables.\\n\\n" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- for t in tools %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- t | tojson(indent=4) }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- "\\n\\n" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- endfor %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {{- system\_message }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {{- "\<|eot\_id|\>" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]   
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {\#- Custom tools are passed in a user message with some extra guidance \#}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- if tools\_in\_user\_message and not tools is none %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {\#- Extract the first user message so we can plug it in here \#}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- if messages | length \!= 0 %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- if messages\[0\]\['content'\] is string %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]             {%- set first\_user\_message \= messages\[0\]\['content'\]|trim %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- else %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]             {%- set first\_user\_message \= messages\[0\]\['content'\] | selectattr('type', 'equalto', 'text') | map(attribute='text') | map('trim') | join('\\n') %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- set messages \= messages\[1:\] %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- else %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- raise\_exception("Cannot put tools in the first user message when there's no first user message\!") }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {{- '\<|start\_header\_id|\>user\<|end\_header\_id|\>\\n\\n' \-}}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {{- "Given the following functions, please respond with a JSON for a function call " }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {{- "with its proper arguments that best answers the given prompt.\\n\\n" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {{- 'Respond in the format {"name": function name, "parameters": dictionary of argument name and its value}. ' }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {{- "Do not use variables.\\n\\n" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- for t in tools %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- t | tojson(indent=4) }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- "\\n\\n" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- endfor %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {{- first\_user\_message \+ "\<|eot\_id|\>"}}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]   
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- for message in messages %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- if not (message.role \== 'ipython' or message.role \== 'tool' or 'tool\_calls' in message) %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- '\<|start\_header\_id|\>' \+ message\['role'\] \+ '\<|end\_header\_id|\>\\n\\n' }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- if message\['content'\] is string %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]             {{- message\['content'\] | trim}}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- else %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]             {%- for content in message\['content'\] %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]                 {%- if content\['type'\] \== 'text' %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]                     {{- content\['text'\] | trim }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]                 {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]             {%- endfor %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- '\<|eot\_id|\>' }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- elif 'tool\_calls' in message %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- if not message.tool\_calls|length \== 1 %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]             {{- raise\_exception("This model only supports single tool-calls at once\!") }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- set tool\_call \= message.tool\_calls\[0\].function %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- '\<|start\_header\_id|\>assistant\<|end\_header\_id|\>\\n\\n' \-}}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- '{"name": "' \+ tool\_call.name \+ '", ' }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- '"parameters": ' }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- tool\_call.arguments | tojson }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- "}" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- "\<|eot\_id|\>" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- elif message.role \== "tool" or message.role \== "ipython" %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- "\<|start\_header\_id|\>ipython\<|end\_header\_id|\>\\n\\n" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- if message.content is string %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]             {{- { "output": message.content } | tojson }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- else %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]             {%- for content in message\['content'\]  %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]                 {%- if content\['type'\]  \== 'text' %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]                     {{- { "output": content\['text'\]  } | tojson }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]                 {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]             {%- endfor %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]         {{- "\<|eot\_id|\>" }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- endfor %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- if add\_generation\_prompt %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]     {{- '\<|start\_header\_id|\>assistant\<|end\_header\_id|\>\\n\\n' }}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] {%- endif %}  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\]   
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[utils.py:312\] It is different from official chat template 'meta-llama/Llama-3.2-1B'. This discrepancy may lead to performance degradation.  
+(APIServer pid=324144) WARNING 12-25 13:29:00 \[model.py:1487\] Default sampling parameters have been overridden by the model's Hugging Face generation config recommended from the model creator. If this is not intended, please relaunch vLLM instance with \`--generation-config vllm\`.  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[serving\_responses.py:201\] Using default chat sampling params from model: {'temperature': 0.6, 'top\_p': 0.9}  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[serving\_chat.py:137\] Using default chat sampling params from model: {'temperature': 0.6, 'top\_p': 0.9}  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[serving\_completion.py:77\] Using default completion sampling params from model: {'temperature': 0.6, 'top\_p': 0.9}  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[serving\_chat.py:137\] Using default chat sampling params from model: {'temperature': 0.6, 'top\_p': 0.9}  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[api\_server.py:1425\] Starting vLLM API server 0 on http://0.0.0.0:8000  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:38\] Available routes are:  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /openapi.json, Methods: GET, HEAD  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /docs, Methods: GET, HEAD  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /docs/oauth2-redirect, Methods: GET, HEAD  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /redoc, Methods: GET, HEAD  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /scale\_elastic\_ep, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /is\_scaling\_elastic\_ep, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /tokenize, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /detokenize, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /inference/v1/generate, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /pause, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /resume, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /is\_paused, Methods: GET  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /metrics, Methods: GET  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /health, Methods: GET  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /load, Methods: GET  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/models, Methods: GET  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /version, Methods: GET  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/responses, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/responses/{response\_id}, Methods: GET  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/responses/{response\_id}/cancel, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/messages, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/chat/completions, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/completions, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/audio/transcriptions, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/audio/translations, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /ping, Methods: GET  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /ping, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /invocations, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /classify, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/embeddings, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /score, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/score, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /rerank, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v1/rerank, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /v2/rerank, Methods: POST  
+(APIServer pid=324144) INFO 12-25 13:29:00 \[launcher.py:46\] Route: /pooling, Methods: POST  
+(APIServer pid=324144) INFO:     Started server process \[324144\]  
+(APIServer pid=324144) INFO:     Waiting for application startup.  
+(APIServer pid=324144) INFO:     Application startup complete.

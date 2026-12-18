@@ -1,0 +1,89 @@
+# gateway/router.py
+import asyncio
+import time
+import httpx
+from dataclasses import dataclass, field
+from typing import List, Optional
+from collections import deque
+
+@dataclass
+class BackendMetrics:
+    active_token_load: int = 0
+    kv_cache_utilization: float = 0.0
+    queue_depth: int = 0
+    latency_samples: deque = field(default_factory=lambda: deque(maxlen=100))
+    error_count: int = 0
+    request_count: int = 0
+
+    def p95_latency(self) -> float:
+        if not self.latency_samples:
+            return 0.0
+        sorted_samples = sorted(self.latency_samples)
+        idx = int(len(sorted_samples) * 0.95)
+        return sorted_samples[idx]
+
+    def error_rate(self) -> float:
+        if self.request_count == 0:
+            return 0.0
+        return self.error_count / self.request_count
+
+    def routing_score(self) -> float:
+        # Lower score = better candidate
+        return (
+            self.active_token_load * 0.4
+            + self.kv_cache_utilization * 100 * 0.3
+            + self.queue_depth * 10 * 0.2
+            + self.p95_latency() * 0.1
+        )
+
+@dataclass
+class Backend:
+    id: str
+    url: str
+    metrics: BackendMetrics = field(default_factory=BackendMetrics)
+    healthy: bool = True
+
+class BackendRouter:
+    def __init__(self):
+        self.backends: List[Backend] = [
+            Backend(id="backend-a", url="http://backend-a:8000"),
+            Backend(id="backend-b", url="http://backend-b:8000"),
+            Backend(id="backend-c", url="http://backend-c:8000"),
+        ]
+
+    async def select_backend(self, tenant_id: str, estimated_tokens: int) -> Optional[Backend]:
+        candidates = [b for b in self.backends if b.healthy]
+        if not candidates:
+            return None
+
+        # Sort by routing score, pick the lowest
+        candidates.sort(key=lambda b: b.metrics.routing_score())
+        selected = candidates[0]
+
+        # Reserve token load optimistically
+        selected.metrics.active_token_load += estimated_tokens
+        selected.metrics.queue_depth += 1
+        return selected
+
+    def release_load(self, backend: Backend, actual_tokens: int, estimated_tokens: int):
+        backend.metrics.active_token_load = max(
+            0, backend.metrics.active_token_load - estimated_tokens
+        )
+        backend.metrics.queue_depth = max(0, backend.metrics.queue_depth - 1)
+        backend.metrics.request_count += 1
+
+    async def poll_backend_metrics(self):
+        """Background task: poll KV cache utilization from each backend."""
+        while True:
+            for backend in self.backends:
+                try:
+                    async with httpx.AsyncClient() as client:
+                        resp = await client.get(
+                            f"{backend.url}/metrics/kv_cache", timeout=2.0
+                        )
+                        data = resp.json()
+                        backend.metrics.kv_cache_utilization = data.get("utilization", 0.0)
+                except Exception:
+                    pass  # Metric collection failure does not affect routing
+            await asyncio.sleep(2)
+

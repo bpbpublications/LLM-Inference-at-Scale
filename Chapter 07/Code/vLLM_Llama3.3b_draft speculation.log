@@ -1,0 +1,189 @@
+(APIServer pid=95300) INFO 04-07 08:35:52 [utils.py:297] 
+(APIServer pid=95300) INFO 04-07 08:35:52 [utils.py:297]        █     █     █▄   ▄█
+(APIServer pid=95300) INFO 04-07 08:35:52 [utils.py:297]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.18.0
+(APIServer pid=95300) INFO 04-07 08:35:52 [utils.py:297]   █▄█▀ █     █     █     █  model   meta-llama_llama-3.2-3b-instruct
+(APIServer pid=95300) INFO 04-07 08:35:52 [utils.py:297]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+(APIServer pid=95300) INFO 04-07 08:35:52 [utils.py:297] 
+(APIServer pid=95300) INFO 04-07 08:35:52 [utils.py:233] non-default args: {'model_tag': 'meta-llama_llama-3.2-3b-instruct', 'model': 'meta-llama_llama-3.2-3b-instruct', 'max_model_len': 2048, 'speculative_config': {'model': 'meta-llama_llama-3.2-3b-instruct', 'num_speculative_tokens': 4}}
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V2_SERVICE_PORT_HTTP
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_LLAMA_SERVICE_PORT_8000_TCP_PROTO
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V2_SERVICE_PORT
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V3_SERVICE_PORT_HTTP
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_LLAMA_SERVICE_PORT_8000_TCP_ADDR
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_LLAMA_SERVICE_PORT
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V2_PORT
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V3_PORT_80_TCP_PROTO
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_LLAMA_SERVICE_SERVICE_HOST
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V2_PORT_80_TCP
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V2_PORT_80_TCP_ADDR
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_LLAMA_SERVICE_PORT_8000_TCP_PORT
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V3_PORT_80_TCP_ADDR
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V2_PORT_80_TCP_PORT
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_LLAMA_SERVICE_SERVICE_PORT
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_LLAMA_SERVICE_SERVICE_PORT_HTTP
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V3_PORT_80_TCP
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_LLAMA_SERVICE_PORT_8000_TCP
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V2_SERVICE_HOST
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V2_PORT_80_TCP_PROTO
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V3_PORT
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V3_SERVICE_PORT
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V3_SERVICE_HOST
+(APIServer pid=95300) WARNING 04-07 08:35:52 [envs.py:1717] Unknown vLLM environment variable detected: VLLM_SERVICE_V3_PORT_80_TCP_PORT
+(APIServer pid=95300) INFO 04-07 08:35:52 [model.py:533] Resolved architecture: LlamaForCausalLM
+(APIServer pid=95300) INFO 04-07 08:35:52 [model.py:1582] Using max model len 2048
+(APIServer pid=95300) INFO 04-07 08:35:52 [model.py:533] Resolved architecture: LlamaForCausalLM
+(APIServer pid=95300) INFO 04-07 08:35:52 [model.py:1582] Using max model len 131072
+(APIServer pid=95300) INFO 04-07 08:35:52 [scheduler.py:231] Chunked prefill is enabled with max_num_batched_tokens=2048.
+(APIServer pid=95300) WARNING 04-07 08:35:52 [vllm.py:725] Async scheduling not supported with draft_model-based speculative decoding and will be disabled.
+(APIServer pid=95300) INFO 04-07 08:35:52 [vllm.py:754] Asynchronous scheduling is disabled.
+ERROR 04-07 08:36:02 [gpt_oss_triton_kernels_moe.py:61] Failed to import Triton kernels. Please make sure your triton version is compatible. Error: cannot import name 'SparseMatrix' from 'triton_kernels.tensor' (/opt/conda/lib/python3.12/site-packages/triton_kernels/tensor.py)
+(EngineCore pid=95559) INFO 04-07 08:36:03 [core.py:103] Initializing a V1 LLM engine (v0.18.0) with config: model='meta-llama_llama-3.2-3b-instruct', speculative_config=SpeculativeConfig(method='draft_model', model='meta-llama_llama-3.2-3b-instruct', num_spec_tokens=4), tokenizer='meta-llama_llama-3.2-3b-instruct', skip_tokenizer_init=False, tokenizer_mode=auto, revision=None, tokenizer_revision=None, trust_remote_code=False, dtype=torch.bfloat16, max_seq_len=2048, download_dir=None, load_format=auto, tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=False, quantization=None, enforce_eager=False, enable_return_routed_experts=False, kv_cache_dtype=auto, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, kv_cache_metrics=False, kv_cache_metrics_sample=0.01, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False), seed=0, served_model_name=meta-llama_llama-3.2-3b-instruct, enable_prefix_caching=True, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.VLLM_COMPILE: 3>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'inductor', 'custom_ops': ['none'], 'splitting_ops': ['vllm::unified_attention', 'vllm::unified_attention_with_output', 'vllm::unified_mla_attention', 'vllm::unified_mla_attention_with_output', 'vllm::mamba_mixer2', 'vllm::mamba_mixer', 'vllm::short_conv', 'vllm::linear_attention', 'vllm::plamo2_mamba_mixer', 'vllm::gdn_attention_core', 'vllm::olmo_hybrid_gdn_full_forward', 'vllm::kda_attention', 'vllm::sparse_attn_indexer', 'vllm::rocm_aiter_sparse_attn_indexer', 'vllm::unified_kv_cache_update', 'vllm::unified_mla_kv_cache_update'], 'compile_mm_encoder': False, 'compile_sizes': [], 'compile_ranges_endpoints': [2048], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.FULL_AND_PIECEWISE: (2, 1)>, 'cudagraph_num_of_warmups': 1, 'cudagraph_capture_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272, 288, 304, 320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512], 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': False, 'fuse_act_quant': False, 'fuse_attn_quant': False, 'enable_sp': False, 'fuse_gemm_comms': False, 'fuse_allreduce_rms': False}, 'max_cudagraph_capture_size': 512, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': False, 'static_all_moe_layers': []}
+(EngineCore pid=95559) INFO 04-07 08:36:04 [parallel_state.py:1395] world_size=1 rank=0 local_rank=0 distributed_init_method=tcp://198.18.32.155:55517 backend=nccl
+(EngineCore pid=95559) INFO 04-07 08:36:04 [parallel_state.py:1717] rank 0 in world size 1 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, EP rank N/A, EPLB rank N/A
+(EngineCore pid=95559) WARNING 04-07 08:36:04 [__init__.py:204] min_p and logit_bias parameters won't work with speculative decoding.
+(EngineCore pid=95559) INFO 04-07 08:36:04 [gpu_model_runner.py:4481] Starting to load model meta-llama_llama-3.2-3b-instruct...
+(EngineCore pid=95559) INFO 04-07 08:36:05 [cuda.py:317] Using FLASH_ATTN attention backend out of potential backends: ['FLASH_ATTN', 'FLASHINFER', 'TRITON_ATTN', 'FLEX_ATTENTION'].
+(EngineCore pid=95559) INFO 04-07 08:36:05 [flash_attn.py:598] Using FlashAttention version 2
+(EngineCore pid=95559) <frozen importlib._bootstrap_external>:1301: FutureWarning: The cuda.cudart module is deprecated and will be removed in a future release, please switch to use the cuda.bindings.runtime module instead.
+(EngineCore pid=95559) <frozen importlib._bootstrap_external>:1301: FutureWarning: The cuda.nvrtc module is deprecated and will be removed in a future release, please switch to use the cuda.bindings.nvrtc module instead.
+Loading safetensors checkpoint shards:   0% Completed | 0/2 [00:00<?, ?it/s]
+Loading safetensors checkpoint shards:  50% Completed | 1/2 [00:00<00:00,  1.91it/s]
+Loading safetensors checkpoint shards: 100% Completed | 2/2 [00:00<00:00,  2.87it/s]
+Loading safetensors checkpoint shards: 100% Completed | 2/2 [00:00<00:00,  2.67it/s]
+(EngineCore pid=95559) 
+(EngineCore pid=95559) INFO 04-07 08:36:06 [default_loader.py:384] Loading weights took 0.76 seconds
+(EngineCore pid=95559) INFO 04-07 08:36:06 [gpu_model_runner.py:4505] Loading drafter model...
+(EngineCore pid=95559) INFO 04-07 08:36:06 [vllm.py:754] Asynchronous scheduling is disabled.
+Loading safetensors checkpoint shards:   0% Completed | 0/2 [00:00<?, ?it/s]
+Loading safetensors checkpoint shards:  50% Completed | 1/2 [00:00<00:00,  1.94it/s]
+Loading safetensors checkpoint shards: 100% Completed | 2/2 [00:00<00:00,  2.89it/s]
+Loading safetensors checkpoint shards: 100% Completed | 2/2 [00:00<00:00,  2.69it/s]
+(EngineCore pid=95559) 
+(EngineCore pid=95559) INFO 04-07 08:36:07 [default_loader.py:384] Loading weights took 0.75 seconds
+(EngineCore pid=95559) INFO 04-07 08:36:07 [gpu_model_runner.py:4566] Model loading took 12.0 GiB memory and 2.228497 seconds
+(EngineCore pid=95559) INFO 04-07 08:36:13 [backends.py:988] Using cache directory: /home/jovyan/.cache/vllm/torch_compile_cache/bccfab6224/rank_0_0/backbone for vLLM's torch.compile
+(EngineCore pid=95559) INFO 04-07 08:36:13 [backends.py:1048] Dynamo bytecode transform time: 4.90 s
+(EngineCore pid=95559) INFO 04-07 08:36:13 [backends.py:371] Cache the graph of compile range (1, 2048) for later use
+(EngineCore pid=95559) INFO 04-07 08:36:14 [backends.py:387] Compiling a graph for compile range (1, 2048) takes 0.83 s
+(EngineCore pid=95559) INFO 04-07 08:36:15 [decorators.py:627] saved AOT compiled function to /home/jovyan/.cache/vllm/torch_compile_cache/torch_aot_compile/a5d0ab9123f34d54736a5a18b46b2d9aee7b785896a011f1f48a8a802c51d511/rank_0_0/model
+(EngineCore pid=95559) INFO 04-07 08:36:15 [monitor.py:48] torch.compile took 7.38 s in total
+(EngineCore pid=95559) INFO 04-07 08:36:15 [monitor.py:76] Initial profiling/warmup run took 0.14 s
+(EngineCore pid=95559) INFO 04-07 08:36:19 [backends.py:988] Using cache directory: /home/jovyan/.cache/vllm/torch_compile_cache/bccfab6224/rank_0_0/draft_model for vLLM's torch.compile
+(EngineCore pid=95559) INFO 04-07 08:36:19 [backends.py:1048] Dynamo bytecode transform time: 3.83 s
+(EngineCore pid=95559) INFO 04-07 08:36:20 [backends.py:387] Compiling a graph for compile range (1, 2048) takes 0.74 s
+(EngineCore pid=95559) INFO 04-07 08:36:21 [decorators.py:627] saved AOT compiled function to /home/jovyan/.cache/vllm/torch_compile_cache/torch_aot_compile/e60e94a65c8b98711ec3da600de49339d2293047a632a37bf1535203ef284fd8/rank_0_0/model
+(EngineCore pid=95559) INFO 04-07 08:36:21 [monitor.py:48] torch.compile took 6.29 s in total
+(EngineCore pid=95559) INFO 04-07 08:36:21 [monitor.py:76] Initial profiling/warmup run took 0.01 s
+(EngineCore pid=95559) INFO 04-07 08:36:23 [kv_cache_utils.py:826] Overriding num_gpu_blocks=0 with num_gpu_blocks_override=512
+(EngineCore pid=95559) INFO 04-07 08:36:23 [gpu_model_runner.py:5607] Profiling CUDA graph memory: PIECEWISE=48 (largest=500), FULL=48 (largest=500)
+(EngineCore pid=95559) INFO 04-07 08:36:26 [gpu_model_runner.py:5686] Estimated CUDA graph memory: 0.49 GiB total
+(EngineCore pid=95559) INFO 04-07 08:36:26 [gpu_worker.py:456] Available KV cache memory: 6.78 GiB
+(EngineCore pid=95559) INFO 04-07 08:36:26 [gpu_worker.py:490] In v0.19, CUDA graph memory profiling will be enabled by default (VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=1), which more accurately accounts for CUDA graph memory during KV cache allocation. To try it now, set VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=1 and increase --gpu-memory-utilization from 0.9000 to 0.9221 to maintain the same effective KV cache size.
+(EngineCore pid=95559) INFO 04-07 08:36:26 [kv_cache_utils.py:1316] GPU KV cache size: 31,728 tokens
+(EngineCore pid=95559) INFO 04-07 08:36:26 [kv_cache_utils.py:1321] Maximum concurrency for 2,048 tokens per request: 15.49x
+Capturing CUDA graphs (mixed prefill-decode, PIECEWISE): 100%|████████████████████████████████████████████████████████████████████████████████████████| 48/48 [00:11<00:00,  4.09it/s]
+Capturing CUDA graphs (decode, FULL): 100%|███████████████████████████████████████████████████████████████████████████████████████████████████████████| 48/48 [00:11<00:00,  4.05it/s]
+(EngineCore pid=95559) INFO 04-07 08:36:50 [gpu_model_runner.py:5746] Graph capturing finished in 24 secs, took 0.38 GiB
+(EngineCore pid=95559) INFO 04-07 08:36:50 [gpu_worker.py:617] CUDA graph pool memory: 0.38 GiB (actual), 0.49 GiB (estimated), difference: 0.11 GiB (29.7%).
+(EngineCore pid=95559) INFO 04-07 08:36:51 [core.py:281] init engine (profile, create kv cache, warmup model) took 43.33 seconds
+(APIServer pid=95300) INFO 04-07 08:36:51 [api_server.py:576] Supported tasks: ['generate']
+(APIServer pid=95300) WARNING 04-07 08:36:52 [model.py:1376] Default vLLM sampling parameters have been overridden by the model's `generation_config.json`: `{'temperature': 0.6, 'top_p': 0.9}`. If this is not intended, please relaunch vLLM instance with `--generation-config vllm`.
+(APIServer pid=95300) INFO 04-07 08:36:52 [hf.py:320] Detected the chat template content format to be 'string'. You can set `--chat-template-content-format` to override this.
+(APIServer pid=95300) INFO 04-07 08:36:52 [api_server.py:580] Starting vLLM server on http://0.0.0.0:8000
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:37] Available routes are:
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /openapi.json, Methods: GET, HEAD
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /docs, Methods: GET, HEAD
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /docs/oauth2-redirect, Methods: GET, HEAD
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /redoc, Methods: GET, HEAD
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /tokenize, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /detokenize, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /load, Methods: GET
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /version, Methods: GET
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /health, Methods: GET
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /metrics, Methods: GET
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /v1/models, Methods: GET
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /ping, Methods: GET
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /ping, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /invocations, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /v1/chat/completions, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /v1/responses, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /v1/responses/{response_id}, Methods: GET
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /v1/responses/{response_id}/cancel, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /v1/completions, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /v1/messages, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /v1/messages/count_tokens, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /inference/v1/generate, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /scale_elastic_ep, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /is_scaling_elastic_ep, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /v1/chat/completions/render, Methods: POST
+(APIServer pid=95300) INFO 04-07 08:36:52 [launcher.py:46] Route: /v1/completions/render, Methods: POST
+(APIServer pid=95300) INFO:     Started server process [95300]
+(APIServer pid=95300) INFO:     Waiting for application startup.
+(APIServer pid=95300) INFO:     Application startup complete.
+
+
+
+(APIServer pid=95300) INFO 04-07 08:38:32 [loggers.py:259] Engine 000: Avg prompt throughput: 692.3 tokens/s, Avg generation throughput: 346.7 tokens/s, Running: 18 reqs, Waiting: 0 reqs, GPU KV cache usage: 11.2%, Prefix cache hit rate: 0.0%
+(APIServer pid=95300) INFO 04-07 08:38:32 [metrics.py:100] SpecDecoding metrics: Mean acceptance length: 3.80, Accepted throughput: 256.88 tokens/s, Drafted throughput: 367.18 tokens/s, Accepted: 2569 tokens, Drafted: 3672 tokens, Per-position acceptance rate: 0.858, 0.742, 0.634, 0.564, Avg Draft acceptance rate: 70.0%
+(APIServer pid=95300) INFO:     127.0.0.1:56724 - "POST /v1/completions HTTP/1.1" 200 OK
+
+(APIServer pid=95300) INFO 04-07 08:39:22 [loggers.py:259] Engine 000: Avg prompt throughput: 857.5 tokens/s, Avg generation throughput: 332.2 tokens/s, Running: 20 reqs, Waiting: 0 reqs, GPU KV cache usage: 20.7%, Prefix cache hit rate: 0.0%
+(APIServer pid=95300) INFO 04-07 08:39:22 [metrics.py:100] SpecDecoding metrics: Mean acceptance length: 3.89, Accepted throughput: 248.78 tokens/s, Drafted throughput: 344.38 tokens/s, Accepted: 2488 tokens, Drafted: 3444 tokens, Per-position acceptance rate: 0.858, 0.758, 0.674, 0.599, Avg Draft acceptance rate: 72.2%
+(APIServer pid=95300) INFO:     127.0.0.1:56748 - "POST /v1/completions HTTP/1.1" 200 OK
+
+(APIServer pid=95300) INFO 04-07 08:39:32 [loggers.py:259] Engine 000: Avg prompt throughput: 850.7 tokens/s, Avg generation throughput: 343.0 tokens/s, Running: 18 reqs, Waiting: 0 reqs, GPU KV cache usage: 19.2%, Prefix cache hit rate: 0.0%
+(APIServer pid=95300) INFO 04-07 08:39:32 [metrics.py:100] SpecDecoding metrics: Mean acceptance length: 4.05, Accepted throughput: 260.71 tokens/s, Drafted throughput: 342.42 tokens/s, Accepted: 2607 tokens, Drafted: 3424 tokens, Per-position acceptance rate: 0.884, 0.785, 0.723, 0.653, Avg Draft acceptance rate: 76.1%
+
+
+--- Benchmark Client Script -----
+
+jovyan@vllmexp1-0:~/basemodels/meta-llama_llama-3.2-3b-instruct$ vllm bench serve  --backend openai  --base-url http://localhost:8000  --model meta-llama_llama-3.2-3b-instruct  --dataset-name sharegpt  --dataset-path "/home/jovyan/ShareGPT_V3_unfiltered_cleaned_split.json"  --num-prompts 1000  --input-len 512  --output-len 128  --max-concurrency 20
+ERROR 04-07 08:37:54 [gpt_oss_triton_kernels_moe.py:61] Failed to import Triton kernels. Please make sure your triton version is compatible. Error: cannot import name 'SparseMatrix' from 'triton_kernels.tensor' (/opt/conda/lib/python3.12/site-packages/triton_kernels/tensor.py)
+Namespace(subparser='bench', bench_type='serve', dispatch_function=<function BenchmarkServingSubcommand.cmd at 0x7efdecb6d120>, trust_remote_code=False, seed=0, num_prompts=1000, dataset_name='sharegpt', no_stream=False, dataset_path='/home/jovyan/ShareGPT_V3_unfiltered_cleaned_split.json', no_oversample=False, skip_chat_template=False, enable_multimodal_chat=False, disable_shuffle=False, custom_output_len=256, spec_bench_output_len=256, spec_bench_category=None, sonnet_input_len=550, sonnet_output_len=150, sonnet_prefix_len=200, sharegpt_output_len=None, blazedit_min_distance=0.0, blazedit_max_distance=1.0, asr_max_audio_len_sec=inf, asr_min_audio_len_sec=0.0, random_input_len=1024, random_output_len=128, random_range_ratio=0.0, random_prefix_len=0, random_batch_size=1, no_reranker=False, random_mm_base_items_per_request=1, random_mm_num_mm_items_range_ratio=0.0, random_mm_limit_mm_per_prompt={'image': 255, 'video': 1}, random_mm_bucket_config={(256, 256, 1): 0.5, (720, 1280, 1): 0.5, (720, 1280, 16): 0.0}, hf_subset=None, hf_split=None, hf_name=None, hf_output_len=None, prefix_repetition_prefix_len=256, prefix_repetition_suffix_len=256, prefix_repetition_num_prefixes=10, prefix_repetition_output_len=128, label=None, backend='openai', base_url='http://localhost:8000', host='127.0.0.1', port=8000, endpoint='/v1/completions', header=None, max_concurrency=20, model='meta-llama_llama-3.2-3b-instruct', input_len=512, output_len=128, tokenizer=None, tokenizer_mode='auto', use_beam_search=False, logprobs=None, request_rate=inf, burstiness=1.0, disable_tqdm=False, num_warmups=0, profile=False, save_result=False, save_detailed=False, append_result=False, metadata=None, result_dir=None, result_filename=None, ignore_eos=False, percentile_metrics=None, metric_percentiles='99', goodput=None, request_id_prefix='bench-d4cd58c0-', top_p=None, top_k=None, min_p=None, temperature=None, frequency_penalty=None, presence_penalty=None, repetition_penalty=None, served_model_name=None, lora_modules=None, ramp_up_strategy=None, ramp_up_start_rps=None, ramp_up_end_rps=None, ready_check_timeout_sec=0, extra_body=None, skip_tokenizer_init=False, insecure=False, plot_timeline=False, timeline_itl_thresholds=[25.0, 50.0], plot_dataset_stats=False)
+WARNING: vllm bench serve no longer sets temperature==0 (greedy) in requests by default. The default will be determined on the server side and can be model/API specific. For the old behavior, include --temperature=0.
+Starting initial single prompt test run...
+Skipping endpoint ready check.
+Starting main benchmark run...
+Traffic request rate: inf
+Burstiness factor: 1.0 (Poisson process)
+Maximum request concurrency: 20
+100%|█████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████| 1000/1000 [05:23<00:00,  3.09it/s]
+tip: install termplotlib and gnuplot to plot the metrics
+============ Serving Benchmark Result ============
+Successful requests:                     1000      
+Failed requests:                         0         
+Maximum request concurrency:             20        
+Benchmark duration (s):                  323.85    
+Total input tokens:                      224330    
+Total generated tokens:                  109653    
+Request throughput (req/s):              3.09      
+Output token throughput (tok/s):         338.59    
+Peak output token throughput (tok/s):    120.00    
+Peak concurrent requests:                28.00     
+Total token throughput (tok/s):          1031.28   
+---------------Time to First Token----------------
+Mean TTFT (ms):                          501.61    
+Median TTFT (ms):                        445.38    
+P99 TTFT (ms):                           2224.14   
+-----Time per Output Token (excl. 1st token)------
+Mean TPOT (ms):                          54.63     
+Median TPOT (ms):                        53.48     
+P99 TPOT (ms):                           77.28     
+---------------Inter-token Latency----------------
+Mean ITL (ms):                           204.21    
+Median ITL (ms):                         175.33    
+P99 ITL (ms):                            423.47    
+---------------Speculative Decoding---------------
+Acceptance rate (%):                     70.37     
+Acceptance length:                       3.81      
+Drafts:                                  28918     
+Draft tokens:                            115672    
+Accepted tokens:                         81395     
+Per-position acceptance (%):
+  Position 0:                            85.17     
+  Position 1:                            73.69     
+  Position 2:                            64.81     
+  Position 3:                            57.80    
+
+
+—---------------------

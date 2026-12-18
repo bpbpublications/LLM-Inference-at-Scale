@@ -1,0 +1,203 @@
+#!/usr/bin/env python
+# coding: utf-8
+
+# In[ ]:
+
+
+# This Python 3 environment comes with many helpful analytics libraries installed
+# It is defined by the kaggle/python Docker image: https://github.com/kaggle/docker-python
+# For example, here's several helpful packages to load
+
+import numpy as np # linear algebra
+import pandas as pd # data processing, CSV file I/O (e.g. pd.read_csv)
+
+# Input data files are available in the read-only "../input/" directory
+# For example, running this (by clicking run or pressing Shift+Enter) will list all files under the input directory
+
+import os
+for dirname, _, filenames in os.walk('/kaggle/input'):
+    for filename in filenames:
+        print(os.path.join(dirname, filename))
+
+# You can write up to 20GB to the current directory (/kaggle/working/) that gets preserved as output when you create a version using "Save & Run All" 
+# You can also write temporary files to /kaggle/temp/, but they won't be saved outside of the current session
+
+
+# In[1]:
+
+
+import matplotlib.pyplot as plt
+import numpy as np
+import time
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+
+# In[ ]:
+
+
+model_name = "mistralai/Mistral-7B-Instruct-v0.3"
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+model = AutoModelForCausalLM.from_pretrained(model_name)
+
+
+# In[3]:
+
+
+prompt = "Pack my box with five dozen"
+inputs = tokenizer(prompt, return_tensors="pt")
+inputs
+
+
+# In[4]:
+
+
+with torch.no_grad():
+    outputs = model(**inputs)
+
+logits = outputs.logits
+print(logits.shape)
+
+
+# In[5]:
+
+
+last_logits = logits[0, -1, :]
+next_token_id = last_logits.argmax()
+next_token_id
+
+
+# In[6]:
+
+
+tokenizer.decode(next_token_id)
+
+
+# In[7]:
+
+
+top_k = torch.topk(last_logits, k=10)
+tokens = [tokenizer.decode(tk) for tk in top_k.indices]
+tokens
+
+
+# In[9]:
+
+
+next_inputs = {
+    "input_ids": torch.cat(
+        [inputs["input_ids"], next_token_id.reshape((1, 1))],
+        dim=1
+    ),
+    "attention_mask": torch.cat(
+        [inputs["attention_mask"], torch.tensor([[1]])],
+        dim=1
+    ),
+}
+
+
+# In[10]:
+
+
+print(next_inputs["input_ids"],
+      next_inputs["input_ids"].shape)
+print(next_inputs["attention_mask"],
+      next_inputs["attention_mask"].shape)
+
+
+# In[11]:
+
+
+def generate_token(inputs):
+    with torch.no_grad():
+        outputs = model(**inputs)
+
+    logits = outputs.logits
+    last_logits = logits[0, -1, :]
+    next_token_id = last_logits.argmax()
+    return next_token_id
+
+
+# In[12]:
+
+
+generated_tokens = []
+next_inputs = inputs
+durations_s = []
+for _ in range(10):
+    t0 = time.time()
+    print(next_inputs)
+    next_token_id = generate_token(next_inputs)
+    durations_s += [time.time() - t0]
+
+    next_inputs = {
+        "input_ids": torch.cat(
+            [next_inputs["input_ids"], next_token_id.reshape((1, 1))],
+            dim=1),
+        "attention_mask": torch.cat(
+            [next_inputs["attention_mask"], torch.tensor([[1]])],
+            dim=1),
+    }
+
+    next_token = tokenizer.decode(next_token_id)
+    generated_tokens.append(next_token)
+
+
+print(f"{sum(durations_s)} s")
+print(generated_tokens)
+
+
+# In[13]:
+
+
+plt.plot(durations_s)
+plt.show()
+
+
+# In[14]:
+
+
+def generate_token_with_past(inputs):
+    with torch.no_grad():
+        outputs = model(**inputs)
+
+    logits = outputs.logits
+    last_logits = logits[0, -1, :]
+    next_token_id = last_logits.argmax()
+    return next_token_id, outputs.past_key_values
+
+
+# In[15]:
+
+
+generated_tokens = []
+next_inputs = inputs
+durations_cached_s = []
+for _ in range(10):
+    t0 = time.time()
+    next_token_id, past_key_values = \
+        generate_token_with_past(next_inputs)
+    durations_cached_s += [time.time() - t0]
+
+    next_inputs = {
+        "input_ids": next_token_id.reshape((1, 1)),
+        "attention_mask": torch.cat(
+            [next_inputs["attention_mask"], torch.tensor([[1]])],
+            dim=1),
+        "past_key_values": past_key_values,
+    }
+
+    next_token = tokenizer.decode(next_token_id)
+    generated_tokens.append(next_token)
+
+print(f"{sum(durations_cached_s)} s")
+print(generated_tokens)
+
+
+# In[16]:
+
+
+plt.plot(durations_s)
+plt.plot(durations_cached_s)
+plt.show()
+

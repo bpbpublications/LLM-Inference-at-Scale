@@ -1,0 +1,661 @@
+#!/usr/bin/env python
+# coding: utf-8
+
+# In[ ]:
+
+
+# This Python 3 environment comes with many helpful analytics libraries installed
+# It is defined by the kaggle/python Docker image: https://github.com/kaggle/docker-python
+# For example, here's several helpful packages to load
+
+import numpy as np # linear algebra
+import pandas as pd # data processing, CSV file I/O (e.g. pd.read_csv)
+
+# Input data files are available in the read-only "../input/" directory
+# For example, running this (by clicking run or pressing Shift+Enter) will list all files under the input directory
+
+import os
+for dirname, _, filenames in os.walk('/kaggle/input'):
+    for filename in filenames:
+        print(os.path.join(dirname, filename))
+
+# You can write up to 20GB to the current directory (/kaggle/working/) that gets preserved as output when you create a version using "Save & Run All" 
+# You can also write temporary files to /kaggle/temp/, but they won't be saved outside of the current session
+
+
+# In[1]:
+
+
+get_ipython().system('nvcc --version')
+
+
+# In[2]:
+
+
+get_ipython().system('nvidia-smi')
+
+
+# In[3]:
+
+
+get_ipython().system('nvidia-smi --query-gpu=compute_cap --format=csv,noheader')
+
+
+# In[4]:
+
+
+get_ipython().system('pip install triton')
+
+
+# In[5]:
+
+
+get_ipython().system('python -c "import triton; print(triton.__version__)"')
+
+
+# In[6]:
+
+
+get_ipython().system('python -c "import torch; print(torch.cuda.get_device_name(0))"')
+
+
+# In[7]:
+
+
+import torch
+import triton
+import triton.language as tl
+@triton.jit
+def add_kernel(x_ptr, y_ptr, output_ptr, n_elements, BLOCK_SIZE: tl.constexpr):
+    pid     = tl.program_id(axis=0)
+    offsets = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    mask    = offsets < n_elements
+    x       = tl.load(x_ptr + offsets, mask=mask)
+    y       = tl.load(y_ptr + offsets, mask=mask)
+    tl.store(output_ptr + offsets, x + y, mask=mask)
+def add(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    output     = torch.empty_like(x)
+    n_elements = x.numel()
+    grid       = lambda meta: (triton.cdiv(n_elements, meta['BLOCK_SIZE']),)
+    add_kernel[grid](x, y, output, n_elements, BLOCK_SIZE=1024)
+    return output
+if __name__ == '__main__':
+    x = torch.rand(1 << 20, device='cuda')
+    y = torch.rand(1 << 20, device='cuda')
+    z = add(x, y)
+    print(torch.allclose(z, x + y))   # True
+    print(f"Max error: {(z - (x + y)).abs().max().item():.2e}")
+
+
+# In[8]:
+
+
+import torch
+import triton
+import triton.language as tl
+
+# ── Kernel definition ──────────────────────────────────────────────────────────
+
+@triton.jit
+def vector_add_kernel(
+    x_ptr, y_ptr, out_ptr,
+    n_elements,
+    BLOCK_SIZE: tl.constexpr,
+):
+    pid        = tl.program_id(axis=0)
+    offsets    = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    mask       = offsets < n_elements
+    x          = tl.load(x_ptr + offsets, mask=mask)
+    y          = tl.load(y_ptr + offsets, mask=mask)
+    tl.store(out_ptr + offsets, x + y, mask=mask)
+
+def add(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    output     = torch.empty_like(x)
+    n_elements = x.numel()
+    grid       = lambda meta: (triton.cdiv(n_elements, meta['BLOCK_SIZE']),)
+    vector_add_kernel[grid](x, y, output, n_elements, BLOCK_SIZE=1024)
+    return output
+
+# ── Sample data ────────────────────────────────────────────────────────────────
+
+torch.manual_seed(42)
+N   = 1_000_000                                       # one million elements
+x   = torch.rand(N, device='cuda', dtype=torch.float32)
+y   = torch.rand(N, device='cuda', dtype=torch.float32)
+
+# ── Run Triton kernel ──────────────────────────────────────────────────────────
+
+triton_output = add(x, y)
+
+# ── Verify against PyTorch ─────────────────────────────────────────────────────
+
+torch_output  = x + y
+max_diff      = torch.max(torch.abs(triton_output - torch_output)).item()
+print(f"Max absolute difference: {max_diff:.6f}")   # Expected: ~0.000000
+
+# ── Benchmark ─────────────────────────────────────────────────────────────────
+
+@triton.testing.perf_report(
+    triton.testing.Benchmark(
+        x_names  = ['N'],
+        x_vals   = [2**i for i in range(18, 26)],    # 256K to 64M elements
+        line_arg = 'provider',
+        line_vals= ['triton', 'torch'],
+        line_names=['Triton', 'PyTorch'],
+        ylabel   = 'GB/s',
+        plot_name= 'Vector Addition Throughput',
+        args     = {},
+    )
+)
+def benchmark_add(N, provider):
+    x    = torch.rand(N, device='cuda', dtype=torch.float32)
+    y    = torch.rand(N, device='cuda', dtype=torch.float32)
+    ms   = triton.testing.do_bench(lambda: add(x, y) if provider == 'triton'
+                                           else x + y)
+    gb_s = (3 * x.numel() * x.element_size() * 1e-9) / (ms * 1e-3)
+    return gb_s
+
+benchmark_add.run(print_data=True)
+
+
+# In[9]:
+
+
+# ── Kernel definition ──────────────────────────────────────────────────────────
+
+@triton.jit
+def matmul_kernel(
+    a_ptr, b_ptr, c_ptr,
+    M, N, K,
+    stride_am, stride_ak,
+    stride_bk, stride_bn,
+    stride_cm, stride_cn,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+):
+    pid_m      = tl.program_id(axis=0)
+    pid_n      = tl.program_id(axis=1)
+    row_offs   = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    col_offs   = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+    acc        = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+
+    for k in range(0, K, BLOCK_K):
+        k_offs = k + tl.arange(0, BLOCK_K)
+
+        a      = tl.load(a_ptr + row_offs[:, None] * stride_am +
+                         k_offs[None, :] * stride_ak,
+                         mask=(row_offs[:, None] < M) & (k_offs[None, :] < K),
+                         other=0.0)
+
+        b      = tl.load(b_ptr + k_offs[:, None] * stride_bk +
+                         col_offs[None, :] * stride_bn,
+                         mask=(k_offs[:, None] < K) & (col_offs[None, :] < N),
+                         other=0.0)
+
+        acc   += tl.dot(a, b)
+
+    c_ptrs     = c_ptr + row_offs[:, None] * stride_cm + col_offs[None, :] * stride_cn
+    c_mask     = (row_offs[:, None] < M) & (col_offs[None, :] < N)
+    tl.store(c_ptrs, acc.to(tl.float16), mask=c_mask)
+
+def matmul(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    M, K       = a.shape
+    K, N       = b.shape
+    c          = torch.empty((M, N), device=a.device, dtype=torch.float16)
+    BLOCK_M, BLOCK_N, BLOCK_K = 128, 128, 32
+    grid       = (triton.cdiv(M, BLOCK_M), triton.cdiv(N, BLOCK_N))
+    matmul_kernel[grid](
+        a, b, c, M, N, K,
+        a.stride(0), a.stride(1),
+        b.stride(0), b.stride(1),
+        c.stride(0), c.stride(1),
+        BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N, BLOCK_K=BLOCK_K,
+    )
+    return c
+
+# ── Sample data ────────────────────────────────────────────────────────────────
+
+torch.manual_seed(0)
+M, K, N    = 512, 512, 512                           # square matrices to start
+a          = torch.randn((M, K), device='cuda', dtype=torch.float16)
+b          = torch.randn((K, N), device='cuda', dtype=torch.float16)
+
+# ── Run Triton kernel ──────────────────────────────────────────────────────────
+
+triton_out = matmul(a, b)
+
+# ── Verify against PyTorch ─────────────────────────────────────────────────────
+
+torch_out  = torch.matmul(a, b)
+max_diff   = torch.max(torch.abs(triton_out - torch_out)).item()
+print(f"Max absolute difference: {max_diff:.4f}")    # Small due to FP16 rounding
+
+# ── Benchmark across matrix sizes ─────────────────────────────────────────────
+
+@triton.testing.perf_report(
+    triton.testing.Benchmark(
+        x_names  = ['M', 'N', 'K'],
+        x_vals   = [128, 256, 512, 1024, 2048, 4096],
+        line_arg = 'provider',
+        line_vals= ['triton', 'torch'],
+        line_names=['Triton', 'cuBLAS (torch)'],
+        ylabel   = 'TFLOPS',
+        plot_name= 'Matrix Multiplication Throughput',
+        args     = {},
+    )
+)
+def benchmark_matmul(M, N, K, provider):
+    a    = torch.randn((M, K), device='cuda', dtype=torch.float16)
+    b    = torch.randn((K, N), device='cuda', dtype=torch.float16)
+    ms   = triton.testing.do_bench(lambda: matmul(a, b) if provider == 'triton'
+                                           else torch.matmul(a, b))
+    tflops = (2 * M * N * K * 1e-12) / (ms * 1e-3)
+    return tflops
+
+benchmark_matmul.run(print_data=True)
+
+
+# In[10]:
+
+
+# kernels/softmax.py
+import torch
+import triton
+import triton.language as tl
+
+@triton.jit
+def fused_softmax_kernel(
+    input_ptr, output_ptr,
+    input_row_stride, output_row_stride,
+    n_cols, BLOCK_SIZE: tl.constexpr
+):
+    row_idx     = tl.program_id(axis=0)
+    col_offsets = tl.arange(0, BLOCK_SIZE)
+    mask        = col_offsets < n_cols
+    row         = tl.load(
+        input_ptr + row_idx * input_row_stride + col_offsets,
+        mask=mask, other=-float('inf')
+    )
+    row_max     = tl.max(row, axis=0)
+    numerator   = tl.exp(row - row_max)      # subtract max for stability
+    denominator = tl.sum(numerator, axis=0)
+    tl.store(
+        output_ptr + row_idx * output_row_stride + col_offsets,
+        numerator / denominator, mask=mask
+    )
+
+def fused_softmax(x: torch.Tensor) -> torch.Tensor:
+    assert x.ndim == 2, "Input must be 2D [rows, cols]"
+    n_rows, n_cols = x.shape
+    BLOCK_SIZE     = triton.next_power_of_2(n_cols)
+    output         = torch.empty_like(x)
+    fused_softmax_kernel[(n_rows,)](
+        x, output,
+        x.stride(0), output.stride(0),
+        n_cols, BLOCK_SIZE=BLOCK_SIZE
+    )
+    return output
+
+if __name__ == '__main__':
+    x          = torch.randn(1024, 512, device='cuda')
+    triton_out = fused_softmax(x)
+    torch_out  = torch.softmax(x, dim=1)
+    print(f"Match: {torch.allclose(triton_out, torch_out, atol=1e-4)}")
+
+
+# In[3]:
+
+
+# kernels/attention.py
+import torch
+import triton
+import triton.language as tl
+import math
+
+@triton.jit
+def mha_fused_kernel(
+    Q_ptr, K_ptr, V_ptr, O_ptr,
+    stride_qb, stride_qh, stride_qm, stride_qk,
+    stride_kb, stride_kh, stride_km, stride_kk,
+    stride_vb, stride_vh, stride_vm, stride_vk,
+    stride_ob, stride_oh, stride_om, stride_ok,
+    N_CTX,
+    HEAD_DIM: tl.constexpr,
+    BLOCK_M:  tl.constexpr,
+    BLOCK_N:  tl.constexpr,
+):
+    start_m = tl.program_id(axis=0)
+    off_h   = tl.program_id(axis=1)
+    off_b   = tl.program_id(axis=2)
+    scale   = 1.0 / tl.sqrt(float(HEAD_DIM))
+    offs_m  = start_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    offs_k  = tl.arange(0, HEAD_DIM)
+    Q_base  = Q_ptr + off_b * stride_qb + off_h * stride_qh
+    K_base  = K_ptr + off_b * stride_kb + off_h * stride_kh
+    V_base  = V_ptr + off_b * stride_vb + off_h * stride_vh
+    O_base  = O_ptr + off_b * stride_ob + off_h * stride_oh
+    Q     = tl.load(
+        Q_base + offs_m[:, None] * stride_qm + offs_k[None, :] * stride_qk,
+        mask=offs_m[:, None] < N_CTX, other=0.0
+    )
+    m_i   = tl.full([BLOCK_M], float('-inf'), dtype=tl.float32)
+    l_i   = tl.zeros([BLOCK_M], dtype=tl.float32)
+    O_acc = tl.zeros([BLOCK_M, HEAD_DIM], dtype=tl.float32)
+    for start_n in range(0, N_CTX, BLOCK_N):
+        offs_n = start_n + tl.arange(0, BLOCK_N)
+        K      = tl.load(
+            K_base + offs_n[:, None] * stride_km + offs_k[None, :] * stride_kk,
+            mask=offs_n[:, None] < N_CTX, other=0.0
+        )
+        scores = tl.dot(Q, tl.trans(K)) * scale
+        scores = tl.where(offs_n[None, :] < N_CTX, scores, float('-inf'))
+        m_new  = tl.maximum(m_i, tl.max(scores, axis=1))
+        alpha  = tl.exp(m_i - m_new)
+        O_acc  = O_acc * alpha[:, None]
+        l_i    = l_i * alpha
+        p      = tl.exp(scores - m_new[:, None])
+        l_i    = l_i + tl.sum(p, axis=1)
+        m_i    = m_new
+        V      = tl.load(
+            V_base + offs_n[:, None] * stride_vm + offs_k[None, :] * stride_vk,
+            mask=offs_n[:, None] < N_CTX, other=0.0
+        )
+        O_acc = O_acc + tl.dot(p, V)
+    O_acc = O_acc / l_i[:, None]
+    tl.store(
+        O_base + offs_m[:, None] * stride_om + offs_k[None, :] * stride_ok,
+        O_acc, mask=offs_m[:, None] < N_CTX
+    )
+
+def mha_fused_attention(Q: torch.Tensor, K: torch.Tensor,
+                         V: torch.Tensor) -> torch.Tensor:
+    B, H, N, D = Q.shape
+    O           = torch.empty_like(Q)
+    grid        = (triton.cdiv(N, 64), H, B)
+    mha_fused_kernel[grid](
+        Q, K, V, O,
+        Q.stride(0), Q.stride(1), Q.stride(2), Q.stride(3),
+        K.stride(0), K.stride(1), K.stride(2), K.stride(3),
+        V.stride(0), V.stride(1), V.stride(2), V.stride(3),
+        O.stride(0), O.stride(1), O.stride(2), O.stride(3),
+        N_CTX=N, HEAD_DIM=D, BLOCK_M=64, BLOCK_N=64,
+    )
+    return O
+
+if __name__ == '__main__':
+
+    B, H, N, D  = 2, 4, 512, 64
+    Q = torch.randn(B, H, N, D, device='cuda', dtype=torch.float32)
+    K = torch.randn(B, H, N, D, device='cuda', dtype=torch.float32)
+    V = torch.randn(B, H, N, D, device='cuda', dtype=torch.float32)
+    triton_out  = mha_fused_attention(Q, K, V)
+    scale       = 1.0 / math.sqrt(D)
+    torch_out   = torch.softmax(Q @ K.transpose(-2,-1) * scale, dim=-1) @ V
+    print(f"Match: {torch.allclose(triton_out, torch_out, atol=1e-2)}")
+
+
+# In[ ]:
+
+
+
+
+
+# In[4]:
+
+
+# kernels/paged_attention.py
+
+import torch
+import triton
+import triton.language as tl
+import math
+
+
+@triton.jit
+def paged_attention_kernel(
+    Q_ptr, K_cache_ptr, V_cache_ptr,
+    block_tables_ptr, context_lens_ptr, O_ptr,
+    stride_qb, stride_qh, stride_qd,
+    stride_kb, stride_kh, stride_ks, stride_kd,
+    stride_vb, stride_vh, stride_vs, stride_vd,
+    stride_ob, stride_oh, stride_od,
+    stride_table_b,
+    HEAD_DIM: tl.constexpr,
+    BLOCK_SIZE: tl.constexpr,
+):
+    off_b       = tl.program_id(axis=0)
+    off_h       = tl.program_id(axis=1)
+    context_len = tl.load(context_lens_ptr + off_b)
+    num_blocks  = (context_len + BLOCK_SIZE - 1) // BLOCK_SIZE
+    offs_d      = tl.arange(0, HEAD_DIM)
+    scale       = 1.0 / tl.sqrt(float(HEAD_DIM))
+
+    Q     = tl.load(
+        Q_ptr + off_b * stride_qb + off_h * stride_qh + offs_d * stride_qd
+    )
+    m_i   = tl.full([1], float('-inf'), dtype=tl.float32)
+    l_i   = tl.zeros([1], dtype=tl.float32)
+    O_acc = tl.zeros([HEAD_DIM], dtype=tl.float32)
+
+    for logical_block in range(0, num_blocks):
+        physical_block = tl.load(
+            block_tables_ptr + off_b * stride_table_b + logical_block
+        )
+        offs_s  = tl.arange(0, BLOCK_SIZE)
+        K_block = tl.load(
+            K_cache_ptr
+            + physical_block * stride_kb + off_h * stride_kh
+            + offs_s[:, None] * stride_ks + offs_d[None, :] * stride_kd,
+            mask=offs_s[:, None] < (context_len - logical_block * BLOCK_SIZE),
+            other=0.0,
+        )
+        scores  = tl.sum(Q[None, :] * K_block, axis=1) * scale
+        m_new   = tl.maximum(m_i, tl.max(scores, axis=0))
+        alpha   = tl.exp(m_i - m_new)
+        l_i     = l_i * alpha
+        O_acc   = O_acc * alpha
+        p       = tl.exp(scores - m_new)
+        l_i     = l_i + tl.sum(p, axis=0)
+        m_i     = m_new
+        V_block = tl.load(
+            V_cache_ptr
+            + physical_block * stride_vb + off_h * stride_vh
+            + offs_s[:, None] * stride_vs + offs_d[None, :] * stride_vd,
+            mask=offs_s[:, None] < (context_len - logical_block * BLOCK_SIZE),
+            other=0.0,
+        )
+        O_acc = O_acc + tl.sum(p[:, None] * V_block, axis=0)
+
+    O_acc = O_acc / l_i
+    tl.store(
+        O_ptr + off_b * stride_ob + off_h * stride_oh + offs_d * stride_od,
+        O_acc
+    )
+
+
+def paged_attention(Q, K_cache, V_cache, block_tables, context_lens):
+    B, H, D  = Q.shape
+    O        = torch.zeros(B, H, D, device=Q.device, dtype=Q.dtype)
+    grid     = (B, H)
+    paged_attention_kernel[grid](
+        Q, K_cache, V_cache, block_tables, context_lens, O,
+        Q.stride(0),       Q.stride(1),       Q.stride(2),
+        K_cache.stride(0), K_cache.stride(1), K_cache.stride(2), K_cache.stride(3),
+        V_cache.stride(0), V_cache.stride(1), V_cache.stride(2), V_cache.stride(3),
+        O.stride(0),       O.stride(1),       O.stride(2),
+        block_tables.stride(0),
+        HEAD_DIM=D, BLOCK_SIZE=K_cache.shape[2],
+    )
+    return O
+
+
+def reference_attention(Q, K_cache, V_cache, block_tables, context_lens,
+                        BLOCK_SIZE):
+    """Plain PyTorch reference for correctness checking."""
+    B, H, D = Q.shape
+    outputs = []
+    for b in range(B):
+        ctx    = context_lens[b].item()
+        n_blk  = math.ceil(ctx / BLOCK_SIZE)
+        keys, vals = [], []
+        for lb in range(n_blk):
+            pb   = block_tables[b, lb].item()
+            size = min(BLOCK_SIZE, ctx - lb * BLOCK_SIZE)
+            keys.append(K_cache[pb, :, :size, :])
+            vals.append(V_cache[pb, :, :size, :])
+        K_full = torch.cat(keys, dim=1)   # [H, ctx, D]
+        V_full = torch.cat(vals, dim=1)   # [H, ctx, D]
+        scale  = 1.0 / math.sqrt(D)
+        scores = torch.einsum('hd,hsd->hs', Q[b], K_full) * scale
+        probs  = torch.softmax(scores, dim=-1)
+        out    = torch.einsum('hs,hsd->hd', probs, V_full)
+        outputs.append(out)
+    return torch.stack(outputs)
+
+
+if __name__ == '__main__':
+    torch.manual_seed(0)
+
+    # Configuration
+    BATCH       = 4       # number of concurrent requests
+    NUM_HEADS   = 8       # attention heads
+    HEAD_DIM    = 64      # dimension per head
+    BLOCK_SIZE  = 16      # tokens per physical page
+    MAX_BLOCKS  = 64      # total pages in the physical pool
+
+    # Each request has a different context length between 1 and 128 tokens
+    context_lens = torch.tensor([32, 64, 48, 17], dtype=torch.int32,
+                                device='cuda')
+
+    # Physical KV cache pool: [MAX_BLOCKS, NUM_HEADS, BLOCK_SIZE, HEAD_DIM]
+    K_cache = torch.randn(MAX_BLOCKS, NUM_HEADS, BLOCK_SIZE, HEAD_DIM,
+                          device='cuda', dtype=torch.float32)
+    V_cache = torch.randn(MAX_BLOCKS, NUM_HEADS, BLOCK_SIZE, HEAD_DIM,
+                          device='cuda', dtype=torch.float32)
+
+    # Block tables: each row maps logical block indices to physical pages
+    max_logical = math.ceil(context_lens.max().item() / BLOCK_SIZE)
+    block_tables = torch.zeros(BATCH, max_logical, dtype=torch.int32,
+                               device='cuda')
+    used = 0
+    for b in range(BATCH):
+        n = math.ceil(context_lens[b].item() / BLOCK_SIZE)
+        for lb in range(n):
+            block_tables[b, lb] = used
+            used += 1
+
+    # Single new query token per request: [BATCH, NUM_HEADS, HEAD_DIM]
+    Q = torch.randn(BATCH, NUM_HEADS, HEAD_DIM, device='cuda',
+                    dtype=torch.float32)
+
+    # Run Triton kernel
+    triton_out = paged_attention(Q, K_cache, V_cache, block_tables,
+                                 context_lens)
+
+    # Run PyTorch reference
+    ref_out = reference_attention(Q, K_cache, V_cache, block_tables,
+                                  context_lens, BLOCK_SIZE)
+
+    max_diff = (triton_out - ref_out).abs().max().item()
+    print(f"Max absolute difference: {max_diff:.6f}")
+    print(f"Match: {torch.allclose(triton_out, ref_out, atol=1e-4)}")
+
+
+# In[ ]:
+
+
+@triton.testing.perf_report(
+    triton.testing.Benchmark(
+        x_names   = ['N'],
+        x_vals    = [128 * i for i in range(1, 17)],
+        line_arg  = 'provider',
+        line_vals = ['triton', 'torch'],
+        line_names= ['Triton Fused Attention', 'PyTorch Attention'],
+        styles    = [('blue', '-'), ('red', '--')],
+        ylabel    = 'GB/s',
+        plot_name = 'attention-bandwidth-vs-seqlen',
+        args      = {'B': 4, 'H': 8, 'D': 64, 'dtype': torch.float16},
+    )
+)
+def benchmark_attention(N, B, H, D, dtype, provider):
+    Q = torch.randn(B, H, N, D, device='cuda', dtype=dtype)
+    K = torch.randn(B, H, N, D, device='cuda', dtype=dtype)
+    V = torch.randn(B, H, N, D, device='cuda', dtype=dtype)
+    if provider == 'triton':
+        ms, mn, mx = triton.testing.do_bench(
+            lambda: mha_fused_attention(Q, K, V), quantiles=[0.5, 0.2, 0.8])
+    else:
+        s = 1.0 / math.sqrt(D)
+        ms, mn, mx = triton.testing.do_bench(
+            lambda: torch.softmax(Q @ K.transpose(-2,-1) * s, dim=-1) @ V,
+            quantiles=[0.5, 0.2, 0.8])
+    nbytes = 4 * B * H * N * D * 2
+    gbps   = lambda t: nbytes / (t * 1e-3) / 1e9
+    return gbps(ms), gbps(mx), gbps(mn)
+
+benchmark_attention.run(show_plots=True, print_data=True)
+
+
+# In[7]:
+
+
+import torch, triton, triton.testing, math
+
+
+B, H, N, D = 4, 8, 1024, 64
+Q = torch.randn(B, H, N, D, device='cuda', dtype=torch.float32)
+K = torch.randn(B, H, N, D, device='cuda', dtype=torch.float32)
+V = torch.randn(B, H, N, D, device='cuda', dtype=torch.float32)
+scale = 1.0 / math.sqrt(D)
+
+ms_t, min_t, max_t = triton.testing.do_bench(
+    lambda: mha_fused_attention(Q, K, V),
+    warmup=25, rep=100, quantiles=[0.5, 0.2, 0.8]
+)
+ms_p, min_p, max_p = triton.testing.do_bench(
+    lambda: torch.softmax(Q @ K.transpose(-2,-1) * scale, dim=-1) @ V,
+    warmup=25, rep=100, quantiles=[0.5, 0.2, 0.8]
+)
+
+num_bytes = 4 * B * H * N * D * 2
+gbps = lambda ms: num_bytes / (ms * 1e-3) / 1e9
+print(f"Triton  — {ms_t:.3f} ms | {gbps(ms_t):.1f} GB/s")
+print(f"PyTorch — {ms_p:.3f} ms | {gbps(ms_p):.1f} GB/s")
+print(f"Speedup — {ms_p / ms_t:.2f}x")
+
+
+# In[9]:
+
+
+@triton.testing.perf_report(
+    triton.testing.Benchmark(
+        x_names   = ['N'],
+        x_vals    = [128 * i for i in range(1, 17)],
+        line_arg  = 'provider',
+        line_vals = ['triton', 'torch'],
+        line_names= ['Triton Fused Attention', 'PyTorch Attention'],
+        styles    = [('blue', '-'), ('red', '--')],
+        ylabel    = 'GB/s',
+        plot_name = 'attention-bandwidth-vs-seqlen',
+        args      = {'B': 4, 'H': 8, 'D': 64, 'dtype': torch.float32},
+    )
+)
+def benchmark_attention(N, B, H, D, dtype, provider):
+    Q = torch.randn(B, H, N, D, device='cuda', dtype=dtype)
+    K = torch.randn(B, H, N, D, device='cuda', dtype=dtype)
+    V = torch.randn(B, H, N, D, device='cuda', dtype=dtype)
+    if provider == 'triton':
+        ms, mn, mx = triton.testing.do_bench(
+            lambda: mha_fused_attention(Q, K, V), quantiles=[0.5, 0.2, 0.8])
+    else:
+        s = 1.0 / math.sqrt(D)
+        ms, mn, mx = triton.testing.do_bench(
+            lambda: torch.softmax(Q @ K.transpose(-2,-1) * s, dim=-1) @ V,
+            quantiles=[0.5, 0.2, 0.8])
+    nbytes = 4 * B * H * N * D * 2
+    gbps   = lambda t: nbytes / (t * 1e-3) / 1e9
+    return gbps(ms), gbps(mx), gbps(mn)
+
+benchmark_attention.run(show_plots=True, print_data=True)
+

@@ -1,0 +1,206 @@
+# static_vs_dynamic_quantization.py
+"""
+Compares static and dynamic KV cache quantization strategies,
+demonstrating calibration-based scale estimation.
+"""
+
+import torch
+import torch.nn as nn
+from typing import List, Dict, Optional
+import json
+import os
+
+
+class StaticKVQuantizer:
+    """
+    Static INT8 KV cache quantizer.
+    Scales are calibrated offline and fixed at inference time.
+    """
+    
+    def __init__(self, num_layers: int, num_heads: int, head_dim: int):
+        self.num_layers  = num_layers
+        self.num_heads   = num_heads
+        self.head_dim    = head_dim
+        self.calibrated  = False
+        
+        # Per-channel scales: one per feature dimension, per layer
+        # Shape: (num_layers, 2, num_heads, head_dim)
+        # dim 1: 0 = keys, 1 = values
+        self.key_scales   = torch.ones(num_layers, num_heads, head_dim)
+        self.value_scales = torch.ones(num_layers, num_heads, head_dim)
+        
+        # Running max-abs stats for calibration
+        self._key_max_vals   = torch.zeros(num_layers, num_heads, head_dim)
+        self._value_max_vals = torch.zeros(num_layers, num_heads, head_dim)
+    
+    @torch.no_grad()
+    def calibrate(
+        self,
+        layer_idx: int,
+        keys:   torch.Tensor,  # (B, H, T, D)
+        values: torch.Tensor,  # (B, H, T, D)
+    ):
+        """
+        Update calibration statistics with a new batch.
+        Call this during a calibration pass over representative data.
+        """
+        # Per-channel max: reduce over (batch, heads, seq_len), keep head_dim
+        key_max = keys.abs().amax(dim=(0, 2))   # (H, D)
+        val_max = values.abs().amax(dim=(0, 2)) # (H, D)
+        
+        self._key_max_vals[layer_idx]   = torch.maximum(
+            self._key_max_vals[layer_idx], key_max
+        )
+        self._value_max_vals[layer_idx] = torch.maximum(
+            self._value_max_vals[layer_idx], val_max
+        )
+    
+    def finalize_calibration(self):
+        """
+        Compute final scale factors from accumulated statistics.
+        Call once after processing all calibration samples.
+        """
+        self.key_scales   = self._key_max_vals / 127.0
+        self.value_scales = self._value_max_vals / 127.0
+        # Avoid division by zero for zero-variance channels
+        self.key_scales   = torch.clamp(self.key_scales,   min=1e-8)
+        self.value_scales = torch.clamp(self.value_scales, min=1e-8)
+        self.calibrated = True
+        print(f"Calibration complete. Scale stats:")
+        print(f"  Key   scales: mean={self.key_scales.mean():.4f}, "
+              f"max={self.key_scales.max():.4f}")
+        print(f"  Value scales: mean={self.value_scales.mean():.4f}, "
+              f"max={self.value_scales.max():.4f}")
+    
+    def quantize_keys(
+        self, layer_idx: int, keys: torch.Tensor
+    ) -> torch.Tensor:
+        """
+        Quantize keys using calibrated per-channel scales.
+        keys: (B, H, T, D)
+        """
+        if not self.calibrated:
+            raise RuntimeError("Must call finalize_calibration() first.")
+        
+        scales = self.key_scales[layer_idx].unsqueeze(0).unsqueeze(2)  # (1, H, 1, D)
+        return torch.clamp(
+            torch.round(keys / scales), -128, 127
+        ).to(torch.int8)
+    
+    def dequantize_keys(
+        self, layer_idx: int, keys_int8: torch.Tensor
+    ) -> torch.Tensor:
+        scales = self.key_scales[layer_idx].unsqueeze(0).unsqueeze(2)
+        return keys_int8.float() * scales
+    
+    def save(self, path: str):
+        """Save calibrated scales to disk (JSON format, vLLM-compatible)."""
+        scales_dict = {
+            "kv_cache_scales": {
+                str(i): {
+                    "key":   self.key_scales[i].tolist(),
+                    "value": self.value_scales[i].tolist(),
+                }
+                for i in range(self.num_layers)
+            }
+        }
+        with open(path, "w") as f:
+            json.dump(scales_dict, f, indent=2)
+        print(f"Saved calibration scales to {path}")
+    
+    @classmethod
+    def load(cls, path: str, num_layers: int, num_heads: int, head_dim: int):
+        """Load pre-computed scales."""
+        with open(path) as f:
+            data = json.load(f)
+        
+        instance = cls(num_layers, num_heads, head_dim)
+        for i in range(num_layers):
+            s = data["kv_cache_scales"][str(i)]
+            instance.key_scales[i]   = torch.tensor(s["key"])
+            instance.value_scales[i] = torch.tensor(s["value"])
+        instance.calibrated = True
+        return instance
+
+
+class DynamicKVQuantizer:
+    """
+    Dynamic INT8 KV cache quantizer.
+    Computes scale factors at runtime for each new sequence chunk.
+    Higher accuracy, slight overhead.
+    """
+    
+    @staticmethod
+    def quantize_keys(
+        keys: torch.Tensor,   # (B, H, T, D)
+        granularity: str = "per_channel",
+    ) -> tuple:
+        """
+        Dynamically quantize keys at runtime.
+        
+        Args:
+            keys: Key tensor
+            granularity: 'per_tensor', 'per_channel', or 'per_token'
+        
+        Returns:
+            (keys_int8, scales)
+        """
+        if granularity == "per_tensor":
+            max_val = keys.abs().max()
+            scales  = (max_val / 127.0).clamp(min=1e-8)
+            return torch.clamp(torch.round(keys / scales), -128, 127).to(torch.int8), scales
+        
+        elif granularity == "per_channel":
+            # One scale per (head, dim) combination
+            max_vals = keys.abs().amax(dim=(0, 2), keepdim=True)  # (1, H, 1, D)
+            scales   = (max_vals / 127.0).clamp(min=1e-8)
+            return torch.clamp(torch.round(keys / scales), -128, 127).to(torch.int8), scales
+        
+        elif granularity == "per_token":
+            # One scale per (batch, head, token)
+            max_vals = keys.abs().amax(dim=-1, keepdim=True)  # (B, H, T, 1)
+            scales   = (max_vals / 127.0).clamp(min=1e-8)
+            return torch.clamp(torch.round(keys / scales), -128, 127).to(torch.int8), scales
+        
+        else:
+            raise ValueError(f"Unknown granularity: {granularity}")
+
+
+# ── Demo ──────────────────────────────────────────────────────────────────────
+def run_calibration_demo():
+    torch.manual_seed(42)
+    
+    num_layers = 4
+    num_heads  = 8
+    head_dim   = 64
+    
+    quantizer = StaticKVQuantizer(num_layers, num_heads, head_dim)
+    
+    print("Running calibration over 100 batches...")
+    for _ in range(100):
+        for layer in range(num_layers):
+            B, H, T, D = 2, num_heads, 128, head_dim
+            keys   = torch.randn(B, H, T, D) * torch.rand(1, H, 1, D) * 5
+            values = torch.randn(B, H, T, D)
+            quantizer.calibrate(layer, keys, values)
+    
+    quantizer.finalize_calibration()
+    
+    # Test inference with calibrated quantizer
+    print("\nTesting inference with static scales:")
+    test_keys = torch.randn(2, num_heads, 256, head_dim) * 3
+    layer_idx = 0
+    
+    keys_q   = quantizer.quantize_keys(layer_idx, test_keys)
+    keys_dq  = quantizer.dequantize_keys(layer_idx, keys_q)
+    
+    mse = ((test_keys - keys_dq) ** 2).mean().item()
+    print(f"  Test MSE after quantize-dequantize: {mse:.6f}")
+    print(f"  Memory reduction: 4x (float32 → int8)")
+    print(f"  Storage: {keys_q.element_size() * keys_q.nelement() / 1024:.1f} KB "
+          f"vs {test_keys.element_size() * test_keys.nelement() / 1024:.1f} KB")
+
+
+if __name__ == "__main__":
+    run_calibration_demo()
+

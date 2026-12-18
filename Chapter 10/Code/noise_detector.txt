@@ -1,0 +1,45 @@
+# gateway/noise_detector.py
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Dict, Deque, Tuple
+
+@dataclass
+class TenantWindow:
+    token_timestamps: Deque[Tuple[float, int]] = field(
+        default_factory=lambda: deque()
+    )
+
+class NoisyNeighborDetector:
+    def __init__(self, window_seconds: int = 60, threshold_tokens_per_second: float = 500.0):
+        self.window = window_seconds
+        self.threshold = threshold_tokens_per_second
+        self.tenant_windows: Dict[str, TenantWindow] = {}
+
+    def record_usage(self, tenant_id: str, tokens: int):
+        if tenant_id not in self.tenant_windows:
+            self.tenant_windows[tenant_id] = TenantWindow()
+        tw = self.tenant_windows[tenant_id]
+        now = time.monotonic()
+        tw.token_timestamps.append((now, tokens))
+        # Evict old entries outside the window
+        while tw.token_timestamps and tw.token_timestamps[0][0] < now - self.window:
+            tw.token_timestamps.popleft()
+
+    def is_noisy(self, tenant_id: str) -> bool:
+        if tenant_id not in self.tenant_windows:
+            return False
+        tw = self.tenant_windows[tenant_id]
+        if not tw.token_timestamps:
+            return False
+        total_tokens = sum(t for _, t in tw.token_timestamps)
+        rate = total_tokens / self.window
+        return rate > self.threshold
+
+    def current_rate(self, tenant_id: str) -> float:
+        if tenant_id not in self.tenant_windows:
+            return 0.0
+        tw = self.tenant_windows[tenant_id]
+        total_tokens = sum(t for _, t in tw.token_timestamps)
+        return total_tokens / self.window
+

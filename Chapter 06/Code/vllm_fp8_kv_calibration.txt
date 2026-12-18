@@ -1,0 +1,75 @@
+# vllm_fp8_kv_calibration.py
+"""
+Calibrate and save a model with FP8 KV cache scales using llm-compressor.
+Run this ONCE offline. Produces a model checkpoint with embedded kv_cache_scales.
+"""
+
+from datasets import load_dataset
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from llmcompressor.transformers import oneshot
+
+MODEL_ID = "meta-llama/Llama-3.1-8B-Instruct"
+
+# Load model in auto precision (usually BF16 on Ampere/Hopper)
+model = AutoModelForCausalLM.from_pretrained(
+    MODEL_ID,
+    device_map="auto",
+    torch_dtype="auto",
+)
+tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+
+# ── Calibration Dataset ────────────────────────────────────────────────────────
+DATASET_ID   = "HuggingFaceH4/ultrachat_200k"
+DATASET_SPLIT = "train_sft"
+NUM_CALIBRATION_SAMPLES = 512
+MAX_SEQUENCE_LENGTH     = 2048
+
+ds = load_dataset(DATASET_ID, split=DATASET_SPLIT)
+ds = ds.shuffle(seed=42).select(range(NUM_CALIBRATION_SAMPLES))
+
+def process_and_tokenize(example):
+    text = tokenizer.apply_chat_template(
+        example["messages"], tokenize=False, add_generation_prompt=False
+    )
+    return tokenizer(
+        text,
+        padding=False,
+        max_length=MAX_SEQUENCE_LENGTH,
+        truncation=True,
+        add_special_tokens=False,
+    )
+
+ds = ds.map(process_and_tokenize, remove_columns=ds.column_names)
+
+# ── Quantization Recipe ────────────────────────────────────────────────────────
+# This recipe ONLY quantizes the KV cache, not the weights.
+# To combine with weight quantization, add additional modifiers.
+recipe = """
+quant_stage:
+  quant_modifiers:
+    QuantizationModifier:
+      kv_cache_scheme:
+        num_bits: 8          # 8-bit precision
+        type: float          # FP8 (not INT8)
+        strategy: tensor     # per-tensor scaling (also: channel, token)
+        dynamic: false       # static calibration
+        symmetric: true      # symmetric around zero
+"""
+
+# Apply quantization and calibration in one pass
+oneshot(
+    model=model,
+    dataset=ds,
+    recipe=recipe,
+    max_seq_length=MAX_SEQUENCE_LENGTH,
+    num_calibration_samples=NUM_CALIBRATION_SAMPLES,
+)
+
+# Save compressed model with embedded scales
+SAVE_DIR = "Llama-3.1-8B-Instruct-FP8-KV"
+model.save_pretrained(SAVE_DIR, save_compressed=True)
+tokenizer.save_pretrained(SAVE_DIR)
+
+print(f"Saved FP8-KV model to ./{SAVE_DIR}")
+print("You can now serve this model with vLLM using kv_cache_dtype='fp8'")
+

@@ -1,0 +1,184 @@
+# quantization_granularities.py
+"""
+Demonstrates four quantization granularities for KV cache.
+Implements symmetric INT8 quantization with various scale strategies.
+"""
+
+import torch
+import torch.nn.functional as F
+from typing import Tuple
+
+
+def quantize_per_tensor_int8(
+    x: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Per-tensor INT8 symmetric quantization.
+    One scale for the entire tensor.
+    
+    Returns:
+        x_int8: Quantized INT8 tensor
+        scale:  Scalar scale factor
+    """
+    max_val = x.abs().max()
+    scale = max_val / 127.0
+    x_int8 = torch.clamp(torch.round(x / scale), -128, 127).to(torch.int8)
+    return x_int8, scale
+
+
+def dequantize_per_tensor_int8(
+    x_int8: torch.Tensor,
+    scale: torch.Tensor,
+) -> torch.Tensor:
+    return x_int8.to(torch.float32) * scale
+
+
+def quantize_per_channel_int8(
+    x: torch.Tensor,
+    channel_dim: int = -1,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Per-channel INT8 symmetric quantization.
+    One scale per feature dimension (head_dim axis).
+    
+    Args:
+        x: Tensor of shape (..., head_dim)
+        channel_dim: The dimension to quantize along (default: last dim)
+    
+    Returns:
+        x_int8: Quantized tensor
+        scales: Per-channel scales of shape (..., 1) or (head_dim,)
+    """
+    # Compute max absolute value along all axes EXCEPT channel_dim
+    # Keep dims for broadcasting
+    reduce_dims = list(range(x.dim()))
+    reduce_dims.remove(channel_dim % x.dim())
+    
+    max_vals = x.abs().amax(dim=reduce_dims, keepdim=True)
+    scales = max_vals / 127.0
+    scales = torch.clamp(scales, min=1e-8)
+    
+    x_int8 = torch.clamp(torch.round(x / scales), -128, 127).to(torch.int8)
+    return x_int8, scales
+
+
+def quantize_per_token_int8(
+    x: torch.Tensor,
+    token_dim: int = -2,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Per-token INT8 symmetric quantization.
+    One scale per token (seq_len axis).
+    
+    Args:
+        x: Tensor of shape (batch, heads, seq_len, head_dim)
+        token_dim: The sequence dimension (default: -2)
+    
+    Returns:
+        x_int8: Quantized tensor
+        scales: Per-token scales of shape (batch, heads, seq_len, 1)
+    """
+    max_vals = x.abs().amax(dim=-1, keepdim=True)  # reduce over head_dim
+    scales = max_vals / 127.0
+    scales = torch.clamp(scales, min=1e-8)
+    
+    x_int8 = torch.clamp(torch.round(x / scales), -128, 127).to(torch.int8)
+    return x_int8, scales
+
+
+def quantize_per_group_int8(
+    x: torch.Tensor,
+    group_size: int = 64,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Per-group INT8 symmetric quantization.
+    Divides each token's head_dim vector into groups.
+    
+    Args:
+        x: Tensor of shape (batch, heads, seq_len, head_dim)
+        group_size: Number of elements per quantization group
+    
+    Returns:
+        x_int8: Quantized tensor
+        scales: Shape (batch, heads, seq_len, head_dim // group_size)
+    """
+    B, H, T, D = x.shape
+    assert D % group_size == 0, f"head_dim {D} must be divisible by group_size {group_size}"
+    
+    num_groups = D // group_size
+    x_grouped = x.view(B, H, T, num_groups, group_size)
+    
+    max_vals = x_grouped.abs().amax(dim=-1, keepdim=True)  # (B, H, T, G, 1)
+    scales = max_vals / 127.0
+    scales = torch.clamp(scales, min=1e-8)
+    
+    x_int8 = torch.clamp(
+        torch.round(x_grouped / scales), -128, 127
+    ).to(torch.int8)
+    
+    return x_int8.view(B, H, T, D), scales.squeeze(-1)
+
+
+def compute_quantization_error(
+    original: torch.Tensor,
+    dequantized: torch.Tensor,
+    name: str,
+):
+    """Compute and print quantization error metrics."""
+    diff = original.float() - dequantized.float()
+    mse  = diff.pow(2).mean().item()
+    mae  = diff.abs().mean().item()
+    psnr = 10 * torch.log10(original.float().var() / (diff.pow(2).mean() + 1e-12)).item()
+    
+    print(f"  {name:35s} | MSE: {mse:.2e} | MAE: {mae:.2e} | PSNR: {psnr:.1f} dB")
+
+
+def benchmark_granularities():
+    """Compare all quantization granularities on simulated KV tensors."""
+    torch.manual_seed(42)
+    
+    B, H, T, D = 2, 8, 256, 128
+    
+    # Keys with per-channel outliers (typical in real models)
+    keys = torch.randn(B, H, T, D)
+    keys[:, :, :, ::16] *= 10.0  # outlier channels every 16th dim
+    
+    # Values with per-token magnitude variation
+    values = torch.randn(B, H, T, D)
+    # Some tokens have large magnitude (e.g., special tokens)
+    values[:, :, ::32, :] *= 8.0
+    
+    print("\n" + "=" * 85)
+    print("Quantization Granularity Comparison")
+    print("=" * 85)
+    
+    for tensor_name, tensor in [("Keys (with channel outliers)", keys),
+                                  ("Values (with token outliers)", values)]:
+        print(f"\n{tensor_name}:")
+        
+        # Per-tensor
+        q, s = quantize_per_tensor_int8(tensor)
+        dq = dequantize_per_tensor_int8(q, s)
+        compute_quantization_error(tensor, dq, "Per-Tensor INT8")
+        
+        # Per-channel
+        q, s = quantize_per_channel_int8(tensor, channel_dim=-1)
+        dq = q.float() * s
+        compute_quantization_error(tensor, dq, "Per-Channel INT8 (head_dim)")
+        
+        # Per-token
+        q, s = quantize_per_token_int8(tensor, token_dim=-2)
+        dq = q.float() * s
+        compute_quantization_error(tensor, dq, "Per-Token INT8")
+        
+        # Per-group (g=64)
+        q, s = quantize_per_group_int8(tensor, group_size=64)
+        B2, H2, T2, D2 = tensor.shape
+        G = D2 // 64
+        dq = (q.float().view(B2, H2, T2, G, 64) * s.unsqueeze(-1)).view(B2, H2, T2, D2)
+        compute_quantization_error(tensor, dq, "Per-Group INT8 (g=64)")
+
+
+if __name__ == "__main__":
+    benchmark_granularities()
+

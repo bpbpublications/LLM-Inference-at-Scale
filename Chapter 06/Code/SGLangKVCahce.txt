@@ -1,0 +1,29 @@
+import sglang as sgl
+from sglang import assistant_begin, assistant_end
+from sglang import assistant, function, gen, system, user
+from sglang import image
+from sglang import RuntimeEndpoint
+from sglang.lang.api import set_default_backend
+from sglang.srt.utils import load_image
+from sglang.test.doc_patch import launch_server_cmd
+from sglang.utils import print_highlight, terminate_process, wait_for_server
+
+
+set_default_backend(RuntimeEndpoint("http://127.0.0.1:30000"))
+
+@sgl.function
+def run_chat(s, system_msg: str, user_msg: str):
+    s += sgl.system(system_msg)
+    s += sgl.user(user_msg)
+    s += sgl.assistant(sgl.gen("response", max_tokens=512))
+states = run_chat.run_batch(
+    [
+        {"system_msg": "You are a helpful assistant.", "user_msg": q}
+        for q in ["What is quantization?", "Explain FP8 formats.", "What is RadixAttention?"]
+    ],
+    num_threads=4,
+)
+for state in states:
+    print(state["response"])
+
+

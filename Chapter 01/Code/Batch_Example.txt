@@ -1,0 +1,317 @@
+#!/usr/bin/env python
+# coding: utf-8
+
+# In[1]:
+
+
+# This Python 3 environment comes with many helpful analytics libraries installed
+# It is defined by the kaggle/python Docker image: https://github.com/kaggle/docker-python
+# For example, here's several helpful packages to load
+
+import numpy as np # linear algebra
+import pandas as pd # data processing, CSV file I/O (e.g. pd.read_csv)
+
+# Input data files are available in the read-only "../input/" directory
+# For example, running this (by clicking run or pressing Shift+Enter) will list all files under the input directory
+
+import os
+for dirname, _, filenames in os.walk('/kaggle/input'):
+    for filename in filenames:
+        print(os.path.join(dirname, filename))
+
+# You can write up to 20GB to the current directory (/kaggle/working/) that gets preserved as output when you create a version using "Save & Run All" 
+# You can also write temporary files to /kaggle/temp/, but they won't be saved outside of the current session
+
+
+# In[2]:
+
+
+import matplotlib.pyplot as plt
+import numpy as np
+import time
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from tqdm import tqdm
+
+
+# In[3]:
+
+
+model_name = "mistralai/Mistral-7B-Instruct-v0.3"
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+model = AutoModelForCausalLM.from_pretrained(model_name)
+
+
+# In[4]:
+
+
+prompt = "Pack my box with five dozen"
+inputs = tokenizer(prompt, return_tensors="pt")
+inputs
+
+
+# In[5]:
+
+
+def generate_token_with_past(inputs):
+    with torch.no_grad():
+        outputs = model(**inputs)
+
+    logits = outputs.logits
+    last_logits = logits[0, -1, :]
+    next_token_id = last_logits.argmax()
+    return next_token_id, outputs.past_key_values
+
+
+def generate(inputs, max_tokens):
+    generated_tokens = []
+    next_inputs = inputs
+    for _ in range(max_tokens):
+        next_token_id, past_key_values = \
+        generate_token_with_past(next_inputs)
+        next_inputs = {
+            "input_ids": next_token_id.reshape((1, 1)),
+            "attention_mask": torch.cat(
+                [next_inputs["attention_mask"], torch.tensor([[1]])],
+                dim=1
+            ),
+            "past_key_values": past_key_values,
+        }
+
+        next_token = tokenizer.decode(next_token_id)
+        generated_tokens.append(next_token)
+    return "".join(generated_tokens)
+
+
+tokens = generate(inputs, max_tokens=10)
+print(tokens)
+
+
+# In[6]:
+
+
+# Define PAD Token = EOS Token = 50256
+tokenizer.pad_token = tokenizer.eos_token
+print(tokenizer.pad_token)
+model.config.pad_token_id = model.config.eos_token_id
+print(model.config.pad_token_id)
+
+
+# In[7]:
+
+
+tokenizer.padding_side = "left"
+tokenizer.truncation_side = "left"
+print(tokenizer.eos_token)
+
+
+# In[8]:
+
+
+prompts = [
+    "Pack my box with five dozen",
+    "Capital of India is",
+    "The Srinivasa Ramanujan number is ,",
+]
+
+
+# In[9]:
+
+
+inputs = tokenizer(prompts, padding=True, return_tensors="pt")
+
+
+# In[10]:
+
+
+print("input_ids:", inputs["input_ids"])
+print("shape:", inputs["input_ids"].shape)
+
+
+# In[11]:
+
+
+print("attention_mask:", inputs["attention_mask"])
+print("shape:", inputs["attention_mask"].shape)
+
+
+# In[12]:
+
+
+attention_mask = inputs["attention_mask"]
+position_ids = attention_mask.long().cumsum(-1) - 1
+position_ids.masked_fill_(attention_mask == 0, 1)
+
+
+# In[13]:
+
+
+with torch.no_grad():
+    outputs = model(position_ids=position_ids, **inputs)
+logits = outputs.logits
+
+
+# In[14]:
+
+
+last_logits = logits[:, -1, :] 
+next_token_ids = last_logits.argmax(dim=1) 
+
+
+# In[15]:
+
+
+print(next_token_ids)
+
+
+# In[16]:
+
+
+next_tokens = tokenizer.batch_decode(next_token_ids)
+next_tokens
+
+
+# In[17]:
+
+
+def generate_batch_tokens_with_past(inputs):
+    with torch.no_grad():
+        outputs = model(**inputs)
+
+    logits = outputs.logits
+    last_logits = logits[:, -1, :]
+    next_token_ids = last_logits.argmax(dim=1)
+    return next_token_ids, outputs.past_key_values
+
+
+
+# In[18]:
+
+
+def generate_batch(inputs, max_tokens):
+    # create a list of tokens for every input in the batch
+    generated_tokens = [
+        [] for _ in range(inputs["input_ids"].shape[0])
+    ]
+
+    attention_mask = inputs["attention_mask"]
+    position_ids = attention_mask.long().cumsum(-1) - 1
+    position_ids.masked_fill_(attention_mask == 0, 1)
+
+    next_inputs = {
+        "position_ids": position_ids,
+        **inputs
+    }
+
+    for _ in range(max_tokens):
+        # Predict the next token for ALL prompts in the batch
+        next_token_ids, past_key_values = \
+            generate_batch_tokens_with_past(next_inputs)
+        #Prepare inputs for the next pass
+        next_inputs = {
+            "input_ids": next_token_ids.reshape((-1, 1)),
+            "position_ids": next_inputs["position_ids"][:, -1].unsqueeze(-1) + 1,
+            "attention_mask": torch.cat([
+                next_inputs["attention_mask"],
+                torch.ones((next_token_ids.shape[0], 1)),  
+            ], dim=1),
+            "past_key_values": past_key_values,
+        }
+
+        next_tokens = tokenizer.batch_decode(next_token_ids)
+        #Decode and store
+        for i, token in enumerate(next_tokens):
+            generated_tokens[i].append(token)
+    return ["".join(tokens) for tokens in generated_tokens]
+
+
+# In[19]:
+
+
+generated_tokens = generate_batch(inputs, max_tokens=10)
+
+
+# In[20]:
+
+
+for prompt, generated in zip(prompts, generated_tokens):
+    print(prompt, f"\x1b[31m{generated}\x1b[0m\n")
+
+
+# In[21]:
+
+
+max_tokens = 10
+
+# observations
+durations = []
+throughputs = []
+latencies = []
+
+batch_sizes = [2**p for p in range(6)]
+for batch_size in batch_sizes:
+    print(f"bs= {batch_size}")
+
+    # generate tokens for batch and record duration
+    t0 = time.time()
+    batch_prompts = [
+        prompts[i % len(prompts)] for i in range(batch_size)
+    ]
+    inputs = tokenizer(
+        batch_prompts, padding=True, return_tensors="pt"
+    )
+    generated_tokens = generate_batch(inputs, max_tokens=max_tokens)
+    duration_s = time.time() - t0
+
+    ntokens = batch_size * max_tokens
+    throughput = ntokens / duration_s
+    avg_latency = duration_s / max_tokens
+    print("duration", duration_s)
+    print("throughput", throughput)
+    print("avg latency", avg_latency)    
+    print()
+
+    durations.append(duration_s)
+    throughputs.append(throughput)
+    latencies.append(avg_latency)
+
+
+# In[22]:
+
+
+def render_plot(x, y1, y2, x_label, y1_label, y2_label):
+    # Create a figure and a set of subplots
+    fig, ax1 = plt.subplots()
+
+    # Plot the first line (throughput)
+    color = 'tab:red'
+    ax1.set_xlabel(x_label)
+    ax1.set_ylabel(y1_label, color=color)
+    ax1.plot(x, y1, color=color)
+    ax1.tick_params(axis='y', labelcolor=color)
+
+    # Set the x-axis to be log-scaled
+    ax1.set_xscale('log', base=2)
+
+    # Instantiate a second axes that shares the same x-axis
+    ax2 = ax1.twinx()  
+    color = 'tab:blue'
+    ax2.set_ylabel(y2_label, color=color)  # we already handled the x-label with ax1
+    ax2.plot(x, y2, color=color)
+    ax2.tick_params(axis='y', labelcolor=color)
+
+    plt.show()
+
+
+# In[23]:
+
+
+render_plot(
+    batch_sizes,
+    throughputs,
+    latencies,
+    "Batch Size",
+    "Throughput",
+    "Latency"
+)
+

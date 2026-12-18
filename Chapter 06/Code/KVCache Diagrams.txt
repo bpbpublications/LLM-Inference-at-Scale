@@ -1,0 +1,138 @@
+import plotly.graph_objects as go
+import numpy as np
+import json
+
+def hex_to_rgba(h, a=0.22):
+    h = h.lstrip('#')
+    r,g,b = int(h[0:2],16), int(h[2:4],16), int(h[4:6],16)
+    return f"rgba({r},{g},{b},{a})"
+
+np.random.seed(42)
+rows, cols = 5, 8
+tensor = np.random.randn(rows, cols).astype(np.float32) * 2
+
+def base_fig(title, subtitle):
+    fig = go.Figure()
+    fig.add_trace(go.Heatmap(
+        z=tensor, colorscale="Blues", zmin=-4, zmax=4,
+        xgap=4, ygap=4, showscale=True,
+        colorbar=dict(
+            title=dict(text="KV Value", font=dict(size=12, color="#333")),
+            thickness=16, len=0.85,
+            tickfont=dict(size=11, color="#333"),
+        )
+    ))
+    fig.update_xaxes(title_text="Channel (Head Dim)", tickmode="linear", dtick=1,
+                     tickfont=dict(size=11, color="#444"), showgrid=False, linecolor="#ccc")
+    fig.update_yaxes(title_text="Token Position", tickmode="linear", dtick=1,
+                     autorange="reversed", tickfont=dict(size=11, color="#444"),
+                     showgrid=False, linecolor="#ccc")
+    fig.update_layout(
+        title=dict(
+            text=f"{title}<br><span style='font-size:13px;font-weight:normal;color:#666'>{subtitle}</span>",
+            font=dict(size=17, color="#1a1a2e", family="Arial Black"),
+            x=0.5,
+        ),
+        plot_bgcolor="#f0f4f8",
+        paper_bgcolor="#ffffff",
+        height=480, width=720,
+        margin=dict(l=80, r=80, t=100, b=70),
+        font=dict(family="Arial", color="#333"),
+    )
+    return fig
+
+def add_box(fig, x0, x1, y0, y1, color, label, lx, ly):
+    fig.add_shape(type="rect",
+        x0=x0-0.48, x1=x1+0.48, y0=y0-0.48, y1=y1+0.48,
+        line=dict(color=color, width=3),
+        fillcolor=hex_to_rgba(color, 0.20))
+    fig.add_annotation(x=lx, y=ly, text=f"<b>{label}</b>",
+        showarrow=False,
+        font=dict(color="white", size=10, family="Arial"),
+        bgcolor=color, borderpad=3)
+
+# ─────────────────────────────────────────────
+# 1. PER-TENSOR
+# ─────────────────────────────────────────────
+fig1 = base_fig(
+    "① Per-Tensor Quantization",
+    "One single scale factor covers the entire K/V matrix  ·  Scales stored: 1  ·  Coarsest granularity"
+)
+add_box(fig1, 0, cols-1, 0, rows-1, "#2C5F8A", "scale₁  —  1 value for the whole tensor",
+        cols/2 - 0.5, rows/2 - 0.5)
+fig1.add_annotation(x=cols/2-0.5, y=-0.75,
+    text="<b>Formula:</b>  scale = max(|X|) / 127",
+    showarrow=False, font=dict(size=11, color="#2C5F8A"),
+    bgcolor="#EAF2FB", bordercolor="#2C5F8A", borderwidth=1, borderpad=5)
+fig1.write_image("quant_1_per_tensor.png")
+with open("quant_1_per_tensor.png.meta.json","w") as f:
+    json.dump({"caption":"Per-Tensor Quantization — 1 scale for the entire KV tensor",
+               "description":"Heatmap with one bounding box over the whole matrix."}, f)
+
+# ─────────────────────────────────────────────
+# 2. PER-TOKEN
+# ─────────────────────────────────────────────
+fig2 = base_fig(
+    "② Per-Token Quantization",
+    f"One scale per token row  ·  Scales stored: {rows}  ·  Captures per-token magnitude differences"
+)
+tok_colors = ["#C0392B","#1A6B3C","#7D3C98","#1A5276","#B7770D"]
+for t in range(rows):
+    add_box(fig2, 0, cols-1, t, t, tok_colors[t], f"scale_token{t}", cols/2-0.5, t)
+fig2.add_annotation(x=cols/2-0.5, y=-0.75,
+    text=f"<b>Formula:</b>  scale_t = max(|X[t, :]|) / 127   for each token t",
+    showarrow=False, font=dict(size=11, color="#C0392B"),
+    bgcolor="#FDEDEC", bordercolor="#C0392B", borderwidth=1, borderpad=5)
+fig2.write_image("quant_2_per_token.png")
+with open("quant_2_per_token.png.meta.json","w") as f:
+    json.dump({"caption":"Per-Token Quantization — 1 scale per token row",
+               "description":"Heatmap with each row boxed in a different colour."}, f)
+
+# ─────────────────────────────────────────────
+# 3. PER-CHANNEL
+# ─────────────────────────────────────────────
+fig3 = base_fig(
+    "③ Per-Channel Quantization",
+    f"One scale per channel column  ·  Scales stored: {cols}  ·  Captures per-dimension variance"
+)
+ch_colors = ["#922B21","#1A5276","#1E8449","#7D3C98","#B7770D","#117A65","#6C3483","#C0392B"]
+for c in range(cols):
+    add_box(fig3, c, c, 0, rows-1, ch_colors[c], f"sc{c}", c, rows/2-0.5)
+fig3.add_annotation(x=cols/2-0.5, y=-0.75,
+    text=f"<b>Formula:</b>  scale_c = max(|X[:, c]|) / 127   for each channel c",
+    showarrow=False, font=dict(size=11, color="#1A5276"),
+    bgcolor="#EAF2FB", bordercolor="#1A5276", borderwidth=1, borderpad=5)
+fig3.write_image("quant_3_per_channel.png")
+with open("quant_3_per_channel.png.meta.json","w") as f:
+    json.dump({"caption":"Per-Channel Quantization — 1 scale per channel column",
+               "description":"Heatmap with each column boxed in a different colour."}, f)
+
+# ─────────────────────────────────────────────
+# 4. PER-GROUP
+# ─────────────────────────────────────────────
+fig4 = base_fig(
+    "④ Per-Group Quantization  (group size = 2)",
+    f"One scale per 2-channel block per token  ·  Scales stored: {rows*(cols//2)}  ·  Finest & most accurate"
+)
+grp_palette = [
+    "#922B21","#1A5276","#1E8449","#7D3C98",
+    "#B7770D","#117A65","#6C3483","#C0392B",
+    "#1A6B3C","#154360","#512E5F","#78281F",
+    "#0E6251","#784212","#1B4F72","#4A235A",
+    "#145A32","#7E5109","#1F618D","#641E16",
+]
+gid = 0
+for t in range(rows):
+    for gc in range(0, cols, 2):
+        add_box(fig4, gc, gc+1, t, t, grp_palette[gid % len(grp_palette)], f"g{gid}", gc+0.5, t)
+        gid += 1
+fig4.add_annotation(x=cols/2-0.5, y=-0.75,
+    text="<b>Formula:</b>  scale_{t,g} = max(|X[t, g*G:(g+1)*G]|) / 127",
+    showarrow=False, font=dict(size=11, color="#1E8449"),
+    bgcolor="#EAFAF1", bordercolor="#1E8449", borderwidth=1, borderpad=5)
+fig4.write_image("quant_4_per_group.png")
+with open("quant_4_per_group.png.meta.json","w") as f:
+    json.dump({"caption":"Per-Group Quantization — 1 scale per 2-channel block per token",
+               "description":"Heatmap with small 2-channel blocks boxed per row."}, f)
+
+print("All 4 individual diagrams saved.")
